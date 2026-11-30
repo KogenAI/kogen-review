@@ -66,3 +66,37 @@ func TestExternalUnsupportedClaimPolicyDelivery(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleRedundantRuleOncePerRoute pins that the one shared stale-and-redundant rule is carried
+// once by the native instructions (plain and on-demand) and once by the external review task,
+// whether it is sent as a whole or in parts, over the repository's fake executor.
+func TestStaleRedundantRuleOncePerRoute(t *testing.T) {
+	for name, text := range map[string]string{"instructions": review.ReviewerInstructions(), "on-demand": review.Prompt(true)} {
+		if got := strings.Count(text, review.StaleRedundantRule); got != 1 {
+			t.Errorf("%s carries the stale and redundant rule %d times, want 1", name, got)
+		}
+	}
+	for _, parts := range []bool{false, true} {
+		t.Run(map[bool]string{false: "whole", true: "parts"}[parts], func(t *testing.T) {
+			in, h := newReview(t)
+			fake := &fakeExecutor{t: t, results: []executor.RoundResult{structured(`{"verdict":"approve","findings":[]}`)}}
+			var ex executor.Executor = fake
+			if parts {
+				ex = partsExecutor{fake}
+			}
+			if _, err := review.NewExternal(ex, externalDescriptor(), 4).Review(context.Background(), in, h); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.tasks) != 1 {
+				t.Fatalf("got %d tasks", len(fake.tasks))
+			}
+			task := fake.tasks[0]
+			if got := strings.HasPrefix(task.Brief.Dynamic, "# Review part "); got != parts {
+				t.Fatalf("parts delivery = %v", got)
+			}
+			if got := strings.Count(task.Brief.Stable+task.Brief.Dynamic, review.StaleRedundantRule); got != 1 {
+				t.Errorf("the external task carries the stale and redundant rule %d times, want 1", got)
+			}
+		})
+	}
+}

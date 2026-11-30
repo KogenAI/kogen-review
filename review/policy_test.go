@@ -167,6 +167,10 @@ func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
 	if strings.Count(text, SharedTestSupportRule) != 1 {
 		t.Fatal("reviewer must carry the shared test support rule once")
 	}
+	if strings.Count(text, StaleRedundantRule) != 1 {
+		t.Fatal("reviewer must carry the stale and redundant rule once")
+	}
+	text = strings.Replace(text, "\n"+StaleRedundantRule+"\n", "\n", 1)
 	text = strings.Replace(text, "\n"+LimitRaises+"\n", "", 1)
 	text = strings.Replace(text, "\n"+SharedTestSupportRule+"\n", "\n", 1)
 	if strings.Contains(text, reviewerOldSentence) || strings.Count(text, reviewerBatchParagraph) != 1 {

@@ -30,6 +30,11 @@ const RequirementsRule = "Requirements: before any verdict, work through the app
 // review task both carry it.
 const SharedTestSupportRule = "Shared test support: when the review source has a line starting `shared test support changed:` and the approved Intent does not name those paths, repair it: restore each listed shared file byte for byte and move the behaviour the candidate needs into a helper or override beside the candidate's own new test files; when that cannot be done within the Intent, submit changes with a blocking finding naming the path and the line. A path the Intent names is not an issue."
 
+// StaleRedundantRule is the review rule on stale and redundant changes: tests, checks, conditions,
+// fallbacks and old paths the candidate added, rewired or made obsolete; the native reviewer's
+// instructions and the external review task both carry it.
+const StaleRedundantRule = "Stale and redundant changes: start from the approved behavior and the candidate diff and identify each test, check, condition, fallback or old path that the change added, rewired or made obsolete; read only the closest relevant caller, test, check definition or contract when the diff does not settle it. For apparent duplicate tests or checks, compare condition, input, observable assertion and the failure each can catch: a similar-looking test that catches a distinct failure is useful coverage. For stale cases and obsolete code, trace the old path against the new contract and the remaining supported callers. Fix a concrete in-scope problem by updating the stale assertion, keeping one meaningful assertion for the same failure, or removing the unnecessary logic and its in-scope references; point to the relevant lines and explain the contradiction, repeated effect, false pass or unnecessary unrequired path; run only the focused proof the repair needs and leave the existing final verification to Kogen on the repaired tree. A substantive defect that cannot be repaired under the approved scope or protected-file rules uses the existing blocking finding. A harmless preference, unrelated pre-existing duplication or an uncertain hunch neither blocks nor expands the patch. Keep negative and error-path coverage, security checks, supported platform, provider and compatibility behavior, and separate producer/consumer or layer contracts that catch different failures, together with the configured project gates and protected acceptance files."
+
 // unsupportedClaimsRule distinguishes incidental candidate claims from required outcomes.
 const unsupportedClaimsRule = `Consult the approved Intent and actual review evidence to distinguish required outcomes from incidental candidate-authored claims. Do not invent measurements.
 Unsupported candidate-authored prose or figures in documentation, comments or changelogs are scoped repairs when the approved Intent does not require the claimed outcome: remove the claim or restate only what you actually measured, verify the repair, and approve if no substantive blockers remain.
@@ -50,7 +55,7 @@ func promptFile(name string) string {
 // ReviewerInstructions are the native reviewer's instructions, byte for byte what the model
 // receives: the reviewer prompt and the limit-raise rule.
 func ReviewerInstructions() string {
-	return promptFile("reviewer") + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + unsupportedClaimsRule + "\n"
+	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + unsupportedClaimsRule + "\n"
 }
 
 // ReviewerToolDefinitions returns the model-facing definition of each named tool, in order: the
