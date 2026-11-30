@@ -37,6 +37,9 @@
           },
           "type": "array"
         },
+        "refresh_verification": {
+          "type": "boolean"
+        },
         "requirements": {
           "items": {
             "properties": {
@@ -77,10 +80,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "verdict",
-        "findings"
-      ],
+      "required": [],
       "type": "object"
     },
     "strict": false,

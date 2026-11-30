@@ -127,6 +127,13 @@ type Session struct {
 	// Seen is the seen tree: the tree whose bytes the reviewer holds. An approval binds only
 	// it. Empty (a session saved without one): the tree of the checkpoint's pass.
 	Seen string `json:"seen_tree,omitempty"`
+	// Refreshed: this review already used its one refresh_verification request, in this
+	// conversation or in a continuation resumed from a checkpoint; a second request is refused.
+	Refreshed bool `json:"refreshed,omitempty"`
+	// GreenTree is the latest green tree: the tree of the most recent green pass the review
+	// holds (the pass it began with, or a green pass Env.Verify returned for it later). Empty
+	// (a session saved without one): the green base the checkpoint records, else the pass's tree.
+	GreenTree string `json:"green_tree,omitempty"`
 	// Tools are the tool definitions the reviewer conversation was given; a continued
 	// conversation keeps them (empty: the current reviewer tools).
 	Tools    []any `json:"tools,omitempty"`
@@ -302,7 +309,7 @@ func (Independent) Review(ctx context.Context, in Input, env Env) (res Result, e
 	}
 	base := pass
 	r.pass, r.base, r.tools, r.nativeTools = pass, &base, tools, nativeTools
-	r.sess = Session{Role: role, Input: input, Usage: core.ZeroTokens(), Seen: pass.Tree, StudioRules: snap}
+	r.sess = Session{Role: role, Input: input, Usage: core.ZeroTokens(), Seen: pass.Tree, GreenTree: pass.Tree, StudioRules: snap}
 	return r.loop(ctx, nil, "")
 }
 
@@ -457,8 +464,11 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 	}
 	feedback = delivery + feedback
 	r.pass = pass
+	if pass.Green {
+		r.sess.GreenTree = pass.Tree
+	}
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -469,6 +479,17 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 func (r *run) seenTree() string {
 	if r.sess.Seen != "" {
 		return r.sess.Seen
+	}
+	return r.pass.Tree
+}
+
+// greenTree is the latest green tree the review holds: the most recent green pass's tree.
+func (r *run) greenTree() string {
+	if r.sess.GreenTree != "" {
+		return r.sess.GreenTree
+	}
+	if r.base != nil {
+		return r.base.Tree
 	}
 	return r.pass.Tree
 }
@@ -601,6 +622,9 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 		if final, err = env.Verify(ctx); err != nil {
 			return Result{Record: review, Repairs: r.sess.RepairRounds}, false, err
 		}
+		if final.Green {
+			r.sess.GreenTree = final.Tree
+		}
 	}
 	if tree == seen && final.Green && final.Tree == tree {
 		approved := review
@@ -669,7 +693,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	}
 	r.pass = final
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -895,8 +919,22 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				// No verdict exists after a refusal: only reads run, any other call is made again.
 				outs = append(outs, call.Output("not run: the submission was refused; make this call again in the next response"))
 			case call.Name == SubmitReviewTool:
+				args := call.Args()
+				if _, request := args["refresh_verification"]; request {
+					text, probs, err := r.refreshVerification(ctx, args)
+					if err != nil {
+						return Verdict{}, err
+					}
+					if probs != nil {
+						problems = probs
+						outs = append(outs, call.Output(tools.Cut("invalid verdict:\n"+strings.Join(probs, "\n"))))
+					} else {
+						outs = append(outs, call.Output(tools.Cut(text)))
+					}
+					continue
+				}
 				beforeFocus := len(r.sess.FocusRequested)
-				v, probs, err := r.validate(call.Args(), input)
+				v, probs, err := r.validate(args, input)
 				focusExempt = len(r.sess.FocusRequested) > beforeFocus
 				if err != nil {
 					return Verdict{}, err
@@ -1039,6 +1077,77 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		}
 		r.sess.Input = input
 	}
+}
+
+// refreshVerification handles a submit_review call that carries refresh_verification: the
+// reviewer's one request for a fresh verification of the candidate it repaired in scope. It is
+// a request, not a verdict: it returns the nonterminal tool result of the fresh pass, or the
+// problems of a refused request (the existing refused-submission path). An accepted request is
+// marked used and checkpointed before Env.Verify runs, so a resume cannot run it again; a pass
+// that measured the requested tree becomes the pass under review, one of another tree is
+// reported with its measured results and not adopted.
+func (r *run) refreshVerification(ctx context.Context, args map[string]any) (string, []string, error) {
+	refuse := func(line string) (string, []string, error) {
+		return "", []string{"refresh_verification refused: " + line}, nil
+	}
+	if v, ok := args["refresh_verification"].(bool); !ok || !v {
+		return refuse("it must be the boolean true")
+	}
+	for _, key := range []string{"verdict", "findings", "requirements"} {
+		if _, present := args[key]; present {
+			return refuse("it is a request, not a verdict; submit it without verdict, findings or requirements")
+		}
+	}
+	if r.sess.Refreshed {
+		return refuse("this review already used its one fresh verification")
+	}
+	current, err := candidateTree(r.in.Candidate)
+	if err != nil {
+		return "", nil, err
+	}
+	seen := r.seenTree()
+	if current != seen {
+		delivery, _, err := deliverySection(r.in.Candidate, seen, current)
+		if err != nil {
+			return "", nil, err
+		}
+		return refuse(delivery)
+	}
+	if current == r.greenTree() {
+		return refuse("the current tree is the latest green tree")
+	}
+	if err := r.env.BaselineIntact(); err != nil {
+		return "", nil, err
+	}
+	r.sess.Refreshed = true
+	if err := r.save(route.StageReview); err != nil {
+		return "", nil, err
+	}
+	pass, err := r.env.Verify(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	results := pass.Results()
+	if !pass.Green {
+		results = r.env.Feedback(pass, SubmitReviewTool)
+	}
+	if pass.Tree != current {
+		delivery, _, err := deliverySection(r.in.Candidate, seen, pass.Tree)
+		if err != nil {
+			return "", nil, err
+		}
+		return "refresh_verification: the candidate changed while it was verified: the verification measured tree " + pass.Tree +
+			", not the requested tree " + current + "; its results are not applied to your candidate.\n" + results + "\n" + delivery, nil, nil
+	}
+	r.pass = pass
+	if pass.Green {
+		r.sess.GreenTree = pass.Tree
+	}
+	state := "not green"
+	if pass.Green {
+		state = "green"
+	}
+	return "refresh_verification: verified tree " + pass.Tree + ": " + state + "\n" + results, nil, nil
 }
 
 // validate checks a submit_review call (REV-4): a verdict approve or changes with findings

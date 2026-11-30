@@ -35,6 +35,11 @@ const SharedTestSupportRule = "Shared test support: when the review source has a
 // instructions and the external review task both carry it.
 const StaleRedundantRule = "Stale and redundant changes: start from the approved behavior and the candidate diff and identify each test, check, condition, fallback or old path that the change added, rewired or made obsolete; read only the closest relevant caller, test, check definition or contract when the diff does not settle it. For apparent duplicate tests or checks, compare condition, input, observable assertion and the failure each can catch: a similar-looking test that catches a distinct failure is useful coverage. For stale cases and obsolete code, trace the old path against the new contract and the remaining supported callers. Fix a concrete in-scope problem by updating the stale assertion, keeping one meaningful assertion for the same failure, or removing the unnecessary logic and its in-scope references; point to the relevant lines and explain the contradiction, repeated effect, false pass or unnecessary unrequired path; run only the focused proof the repair needs and leave the existing final verification to Kogen on the repaired tree. A substantive defect that cannot be repaired under the approved scope or protected-file rules uses the existing blocking finding. A harmless preference, unrelated pre-existing duplication or an uncertain hunch neither blocks nor expands the patch. Keep negative and error-path coverage, security checks, supported platform, provider and compatibility behavior, and separate producer/consumer or layer contracts that catch different failures, together with the configured project gates and protected acceptance files."
 
+// RefreshRule is the review rule on the one fresh verification a reviewer may request after its
+// own in-scope repairs; only the native reviewer's instructions carry it (the external reviewer
+// has no submit_review tool).
+const RefreshRule = "Refresh verification: when the only remaining obstacle to approving a candidate you repaired in scope is that the acceptance or check evidence is of an earlier tree, call submit_review once with only refresh_verification: true (no verdict, findings or requirements), then use the returned results. It is a request, not a verdict, and it is allowed once per review; a real defect is a changes verdict."
+
 // unsupportedClaimsRule distinguishes incidental candidate claims from required outcomes.
 const unsupportedClaimsRule = `Consult the approved Intent and actual review evidence to distinguish required outcomes from incidental candidate-authored claims. Do not invent measurements.
 Unsupported candidate-authored prose or figures in documentation, comments or changelogs are scoped repairs when the approved Intent does not require the claimed outcome: remove the claim or restate only what you actually measured, verify the repair, and approve if no substantive blockers remain.
@@ -55,7 +60,7 @@ func promptFile(name string) string {
 // ReviewerInstructions are the native reviewer's instructions, byte for byte what the model
 // receives: the reviewer prompt and the limit-raise rule.
 func ReviewerInstructions() string {
-	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + unsupportedClaimsRule + "\n"
+	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
 }
 
 // ReviewerToolDefinitions returns the model-facing definition of each named tool, in order: the
@@ -91,7 +96,8 @@ func submitReviewDef() map[string]any {
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"verdict": map[string]any{"type": "string", "enum": []any{"approve", "changes"}},
+				"verdict":              map[string]any{"type": "string", "enum": []any{"approve", "changes"}},
+				"refresh_verification": map[string]any{"type": "boolean"},
 				"findings": map[string]any{
 					"type": "array",
 					"items": map[string]any{
@@ -120,7 +126,7 @@ func submitReviewDef() map[string]any {
 					},
 				},
 			},
-			"required": []any{"verdict", "findings"},
+			"required": []any{},
 		},
 	}
 }
