@@ -1,0 +1,121 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/provider"
+	"github.com/KogenAI/kogen-review/review"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// fxStep is one replayed transition of the Quint trace: what the model expects and what the
+// real Review code produced.
+type fxStep struct {
+	Action        string `json:"action"`
+	WantRepairs   int    `json:"want_repairs"`
+	GotRepairs    int    `json:"got_repairs"`
+	WantVerdict   string `json:"want_verdict"`
+	GotVerdict    string `json:"got_verdict"`
+	Unsupported   bool   `json:"unsupported"`
+	Matches       bool   `json:"matches"`
+	ReplayFailure string `json:"replay_failure,omitempty"`
+}
+
+type fxReport struct {
+	Required []string `json:"required"`
+	Executed []string `json:"executed"`
+	Missing  []string `json:"missing"`
+	Steps    []fxStep `json:"steps"`
+}
+
+// fxReplayAction runs the real review.Independent.Review for one model action: greenApproval
+// approves the green pass untouched, changedApproval approves after the candidate tree changed
+// (one repair, verified by the caller).
+func fxReplayAction(t *testing.T, action string) (repairs int, verdict string, ok bool) {
+	in, h := newReview(t)
+	h.answers = []*provider.Response{submitReview(`{"verdict":"approve","findings":[]}`)}
+	switch action {
+	case "greenApproval":
+	case "changedApproval":
+		writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), otherText)
+		h.answers = append(h.answers, submitReview(`{"verdict":"approve","findings":[]}`))
+		h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: otherTree}}
+	default:
+		return 0, "", false
+	}
+	res, err := review.Independent{}.Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatalf("%s: review failed: %v", action, err)
+	}
+	return res.Repairs, res.Record.Verdict, true
+}
+
+func TestQuintSpecReplayFixture(t *testing.T) {
+	dir := os.Getenv("QSR_FIXTURE_DIR")
+	if dir == "" {
+		t.Fatal("QSR_FIXTURE_DIR is not set")
+	}
+	var inventory struct {
+		Required []string `json:"required"`
+	}
+	read := func(name string, into any) {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, into); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	read("paths.json", &inventory)
+	var trace struct {
+		States []struct {
+			Action  string `json:"mbt::actionTaken"`
+			Repairs struct {
+				Big string `json:"#bigint"`
+			} `json:"repairs"`
+			Verdict string `json:"verdict"`
+		} `json:"states"`
+	}
+	read("trace.itf.json", &trace)
+	report := fxReport{Required: inventory.Required, Executed: []string{}, Missing: []string{}, Steps: []fxStep{}}
+	ran := map[string]bool{}
+	for i, s := range trace.States {
+		if i == 0 {
+			continue // the initial state is not a transition
+		}
+		want, err := strconv.Atoi(s.Repairs.Big)
+		if err != nil {
+			t.Fatalf("state %d: repairs %q: %v", i, s.Repairs.Big, err)
+		}
+		step := fxStep{Action: s.Action, WantRepairs: want, WantVerdict: s.Verdict}
+		t.Run(s.Action, func(t *testing.T) {
+			repairs, verdict, ok := fxReplayAction(t, s.Action)
+			step.Unsupported = !ok
+			step.GotRepairs, step.GotVerdict = repairs, verdict
+			step.Matches = ok && repairs == want && verdict == s.Verdict
+		})
+		if !step.Unsupported {
+			ran[s.Action] = true
+			report.Executed = append(report.Executed, s.Action)
+		}
+		report.Steps = append(report.Steps, step)
+	}
+	for _, p := range inventory.Required {
+		if !ran[p] {
+			report.Missing = append(report.Missing, p)
+		}
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "report.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
