@@ -95,6 +95,7 @@ type Requirement struct {
 // ProbeRun is one shell call of a review: its command, the exit status the shell tool reported
 // (nil when its result has none, as a refused call's) and the candidate's tree right after it.
 type ProbeRun struct {
+	Ref     string `json:"ref,omitempty"` // absent for runs recorded before references were emitted
 	Command string `json:"command"`
 	Status  *int   `json:"status"`
 	Tree    string `json:"tree"`
@@ -627,7 +628,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	if verdict.Dropped != nil {
 		file["dropped"] = verdict.Dropped
 	}
-	if err := env.Write(File(n), r.withEnvironment(file)); err != nil {
+	if err := env.Write(File(n), r.withHistory(file)); err != nil {
 		return Result{}, false, err
 	}
 	env.Event(map[string]any{
@@ -722,7 +723,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 		if err := env.Reviewed(record); err != nil {
 			return Result{}, false, err
 		}
-		if err := env.Write(File(n), r.withEnvironment(map[string]any{"model": r.sess.Role.Model, "effort": r.sess.Role.Effort, "usage": r.sess.Usage, "verdict": "changes", "findings": blocked.Findings, "tree": final.Tree, "attempts": attempts, "requirements": core.NonNil(verdict.Requirements)})); err != nil {
+		if err := env.Write(File(n), r.withHistory(map[string]any{"model": r.sess.Role.Model, "effort": r.sess.Role.Effort, "usage": r.sess.Usage, "verdict": "changes", "findings": blocked.Findings, "tree": final.Tree, "attempts": attempts, "requirements": core.NonNil(verdict.Requirements)})); err != nil {
 			return Result{}, false, err
 		}
 		e := sys.Fail("candidate", "review_blocked", message, 1)
@@ -759,8 +760,11 @@ func (r *run) environment() *Environment {
 	return env
 }
 
-// withEnvironment adds the review's environment to a review record's fields when it has one.
-func (r *run) withEnvironment(record map[string]any) map[string]any {
+// withHistory keeps the observations alongside the requirements in the durable review record.
+func (r *run) withHistory(record map[string]any) map[string]any {
+	if len(r.sess.ProbeRuns) > 0 {
+		record["probe_runs"] = r.sess.ProbeRuns
+	}
 	if env := r.environment(); env != nil {
 		record["environment"] = env
 	}
@@ -1016,11 +1020,15 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 						return Verdict{}, err
 					}
 					if probe {
-						pr := ProbeRun{Command: command, Status: exitStatus(out.Text), Tree: after}
+						pr := ProbeRun{
+							Ref:     "probe-" + strconv.Itoa(len(r.sess.ProbeRuns)+1),
+							Command: command, Status: exitStatus(out.Text), Tree: after,
+						}
 						if rs := r.in.Tools.Restriction; rs != nil && rs.Refused != nil {
 							pr.Refused = rs.Refused(call)
 						}
 						r.sess.ProbeRuns = append(r.sess.ProbeRuns, pr)
+						out.Text = probeResult(pr, out.Text)
 					}
 					if before == r.seenTree() {
 						r.sess.Seen = after
@@ -1519,8 +1527,6 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 			problems = append(problems, quoted+" has no evidence: probe it with shell against the candidate before the verdict")
 		case verdict == "approve" && !q.Met:
 			problems = append(problems, quoted+" is not met: repair it, or submit changes with a blocking finding that quotes it")
-		case verdict == "approve" && q.Evidence == "probe" && !r.external && !r.ran(q.Ref, input):
-			problems = append(problems, quoted+" cites a probe that did not run in this review: run its command with shell before citing it")
 		case verdict == "changes" && !q.Met && !quotes(findings, q.Requirement):
 			problems = append(problems, quoted+" is not met: a changes verdict needs a blocking finding whose message quotes it")
 		case verdict == "approve" && q.Evidence == "probe" && !r.external:
@@ -1689,28 +1695,55 @@ func (e *evidenceCheck) names(command string) (bool, error) {
 }
 
 // probe is the problem of a cited probe that does not establish its requirement, or "".
-func (e *evidenceCheck) probe(quoted, command string, input []any) (string, error) {
-	if refused := e.r.latestRun(command, input).Refused; len(refused) > 0 {
+func (e *evidenceCheck) probe(quoted, ref string, input []any) (string, error) {
+	// An exact command wins even if it happens to be spelled like a reference.
+	run, known := e.r.latestRun(ref, input)
+	byRef := !known
+	if byRef {
+		at := slices.IndexFunc(e.r.sess.ProbeRuns, func(p ProbeRun) bool { return p.Ref == ref })
+		if at < 0 {
+			return quoted + " cites a probe that did not run in this review: run its command with shell before citing it", nil
+		}
+		run = e.r.sess.ProbeRuns[at]
+	}
+	cites := quoted + " cites probe " + `"` + run.Command + `"`
+	which, where := "latest run", "its latest run"
+	if byRef {
+		cites = quoted + " cites probe " + ref + " (" + strconv.Quote(run.Command) + ")"
+		which, where = "recorded run", "that run"
+	}
+	if len(run.Refused) > 0 {
 		name := ""
 		if rs := e.r.in.Tools.Restriction; rs != nil {
 			name = rs.Name
 		}
-		return quoted + " cites probe \"" + command + "\", which is unrun-by-environment: the reviewer's restricted execution (" + name + ") refused " + strings.Join(refused, "; ") + " in its latest run, and the outer gates run without this restriction; a check the restriction refused is an environment limitation, neither evidence nor a candidate defect; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run", nil
+		return cites + ", which is unrun-by-environment: the reviewer's restricted execution (" + name + ") refused " + strings.Join(run.Refused, "; ") + " in " + where + ", and the outer gates run without this restriction; a check the restriction refused is an environment limitation, neither evidence nor a candidate defect; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run", nil
 	}
-	named, err := e.names(command)
-	if err != nil {
-		return "", err
+	checkRelevance := func() (string, error) {
+		named, err := e.names(run.Command)
+		if err != nil {
+			return "", err
+		}
+		if !named {
+			return cites + ", which names no file or directory of the current tree: a probe is evidence only when it exercises the candidate; run a focused probe of the requirement with shell on the current tree and cite its exact command", nil
+		}
+		return "", nil
 	}
-	if !named {
-		return quoted + " cites probe \"" + command + "\", which names no file or directory of the current tree: a probe is evidence only when it exercises the candidate; run a focused probe of the requirement with shell on the current tree and cite its exact command", nil
+	// Keep exact-command feedback compatible, including legacy calls with no status.
+	if !byRef {
+		if problem, err := checkRelevance(); problem != "" || err != nil {
+			return problem, err
+		}
 	}
-	run := e.r.latestRun(command, input)
 	if run.Status == nil || *run.Status != 0 {
 		observed := "no exit status"
 		if run.Status != nil {
 			observed = "exit status " + strconv.Itoa(*run.Status)
 		}
-		return quoted + " cites probe \"" + command + "\", whose latest run in this review did not succeed (" + observed + "): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement", nil
+		return cites + ", whose " + which + " in this review did not succeed (" + observed + "): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement", nil
+	}
+	if byRef && run.Tree == "" {
+		return cites + " has no recorded tree: run a focused probe on the current tree before citing it", nil
 	}
 	if run.Tree != "" {
 		current, err := e.current()
@@ -1718,7 +1751,16 @@ func (e *evidenceCheck) probe(quoted, command string, input []any) (string, erro
 			return "", err
 		}
 		if run.Tree != current {
-			return quoted + " cites probe \"" + command + "\", whose latest run in this review was on tree " + run.Tree + ", not on the current tree " + current + ": run it again on the current tree before citing it", nil
+			return cites + ", whose " + which + " in this review was on tree " + run.Tree + ", not on the current tree " + current + ": run it again on the current tree before citing it", nil
+		}
+	}
+	if byRef {
+		if problem, err := checkRelevance(); problem != "" || err != nil {
+			return problem, err
+		}
+		latest, _ := e.r.latestRun(run.Command, input)
+		if latest.Ref != ref {
+			return cites + " is not the latest run of that command: cite its latest eligible run instead", nil
 		}
 	}
 	return "", nil
@@ -1845,13 +1887,22 @@ func exitStatus(text string) *int {
 	return &n
 }
 
-// latestRun is the last run of the shell command: the session's last ProbeRun of it, else the
-// last shell call of it in input with the status of its output and no tree, else (a command known
-// only from the session's probes) a run with neither.
-func (r *run) latestRun(command string, input []any) ProbeRun {
+// probeResult puts Kogen's metadata before command output, preserving the status header.
+func probeResult(run ProbeRun, text string) string {
+	meta := "probe ref: " + run.Ref + "\n\n"
+	if run.Status == nil {
+		return meta + text
+	}
+	header, output, _ := strings.Cut(text, "\n")
+	return header + "\n" + meta + output
+}
+
+// latestRun finds the last recorded run of an exact command. Older sessions may
+// have only the conversation's call and output, or the command in Probes.
+func (r *run) latestRun(command string, input []any) (ProbeRun, bool) {
 	for i := len(r.sess.ProbeRuns) - 1; i >= 0; i-- {
 		if r.sess.ProbeRuns[i].Command == command {
-			return r.sess.ProbeRuns[i]
+			return r.sess.ProbeRuns[i], true
 		}
 	}
 	for i := len(input) - 1; i >= 0; i-- {
@@ -1870,28 +1921,9 @@ func (r *run) latestRun(command string, input []any) ProbeRun {
 				run.Status = exitStatus(text)
 			}
 		}
-		return run
+		return run, true
 	}
-	return ProbeRun{Command: command}
-}
-
-// ran reports whether command is the command of a shell call of this review: one the session
-// recorded, or one in input.
-func (r *run) ran(command string, input []any) bool {
-	if slices.Contains(r.sess.Probes, command) {
-		return true
-	}
-	for _, item := range input {
-		m, _ := item.(map[string]any)
-		if m["type"] != "function_call" || m["name"] != "shell" {
-			continue
-		}
-		args, _ := m["arguments"].(string)
-		if c, _ := tools.DecodeArguments(args)["command"].(string); c == command {
-			return true
-		}
-	}
-	return false
+	return ProbeRun{Command: command}, slices.Contains(r.sess.Probes, command)
 }
 
 // quotes reports whether a blocking finding's message contains text, either as
@@ -1934,7 +1966,16 @@ func unreadProblemCount(problems []string) int {
 }
 
 // Validate checks a submit_review call of the native reviewer's conversation input as the
-// reviewer of in does (REV-4): it returns the verdict, or the problems to send back.
+// reviewer of in does (REV-4), using its retained session when a checkpoint is supplied.
+// It returns the verdict, or the problems to send back.
 func Validate(in Input, env Env, args map[string]any, input []any) (*Verdict, []string, error) {
-	return (&run{in: in, env: env, pass: in.Evidence.Pass}).validate(args, input)
+	r := &run{in: in, env: env, pass: in.Evidence.Pass}
+	if in.Checkpoint != nil && len(in.Checkpoint.Session) > 0 {
+		sess, err := DecodeSession(in.Checkpoint.Session)
+		if err != nil {
+			return nil, nil, err
+		}
+		r.sess = sess
+	}
+	return r.validate(args, input)
 }

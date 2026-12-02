@@ -117,7 +117,7 @@ const (
 		"The earlier conversation is archived in custody (window) and is not repeated. " +
 		"The opening messages above are complete and unchanged: the authority, and the candidate source or its pinned catalog. " +
 		"Pinned parts whose reads already reached you stay counted for verdict validation; unread_parts is how many remain unread: read them with read_file. " +
-		"Tool results and images of the archived conversation are not repeated: run again what you still need. " +
+		"Archived tool results and images are not repeated. Recorded probe references still cite their original runs. " +
 		"Any messages after this one are Kogen's newest messages of the archived conversation, which had not reached you yet."
 )
 

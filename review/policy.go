@@ -25,6 +25,9 @@ const LimitRaises = "Limit raises: a change that raises a timeout, deadline, ret
 // the native reviewer's instructions and the external review task both carry it.
 const RequirementsRule = "Requirements: before any verdict, work through the approved Intent's concrete, observable requirements one by one and name, for each, the evidence that the candidate meets it: an existing test or acceptance step that exercises it, or a probe you ran with shell against the candidate in this review. A test or step is evidence only for the inputs it exercises: when a requirement states or implies an empty, zero or limit input that none exercises, that input needs a probe. Probe each requirement without evidence before the verdict, in your probe round, with a small focused run of the inputs it states or implies, including that empty, zero or limit input. A probe that shows the behavior missing or wrong is a substantive defect: repair it with regression coverage or, when that is not possible within the approved scope, submit changes with a blocking finding whose message quotes the requirement. Sentences that are not observable, such as a statement of purpose, and wording that only restates the acceptance scenarios need no probe of their own. Record the mapping in submit_review's requirements, one entry per requirement: requirement (quoted from the Intent), evidence (test, acceptance, probe, or none while nothing exercises it), ref (for test, the test; for acceptance, the scenario's name exactly as written after Scenario: in acceptance.feature, or the text of a step that occurs in that one scenario only, never a driver test or test method name; for probe, the exact shell command; empty for none) and met (whether that evidence shows the candidate meets the requirement). Kogen rejects an approval with an entry whose evidence is none or whose met is false and, when it sees your tool calls, one whose probe command did not run in this review; a changes verdict quotes each unmet requirement in a blocking finding."
 
+// recordedProbeRule applies only to native Review, which owns the shell history.
+const recordedProbeRule = "Native probe citations: for evidence:\"probe\", use either the exact shell command (its latest run counts) or the whole token from the shell result's probe ref metadata as ref. Cite the original batch, not its subcommands or output. One run may support multiple requirements if it exercised each. The cited run must be the latest of its command, succeed on the current tree, and exercise the candidate."
+
 // SharedTestSupportRule is the review rule on edits to shared test support (the review source's
 // `shared test support changed:` line); the native reviewer's instructions and the external
 // review task both carry it.
@@ -66,7 +69,7 @@ func promptFile(name string) string {
 // ReviewerInstructions are the native reviewer's instructions, byte for byte what the model
 // receives: the reviewer prompt and the limit-raise rule.
 func ReviewerInstructions() string {
-	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + ProbeInputsRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
+	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + recordedProbeRule + "\n" + SharedTestSupportRule + "\n" + ProbeInputsRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
 }
 
 // ReviewerToolDefinitions returns the model-facing definition of each named tool, in order: the

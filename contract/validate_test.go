@@ -276,6 +276,73 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 	}
 }
 
+// Recorded references use retained observations, not tokens found in conversation text.
+func TestValidateResolvesRecordedProbeReferences(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	zero, seven := 0, 7
+	ok := review.ProbeRun{Ref: "probe-1", Command: "cat app.txt", Status: &zero, Tree: greenTree}
+	bad := review.ProbeRun{Ref: "probe-2", Command: ok.Command, Status: &seven, Tree: greenTree}
+	missingStatus, missingTree, stale, refused, unrelated := ok, ok, ok, ok, ok
+	missingStatus.Status, missingTree.Tree, stale.Tree = nil, "", otherTree
+	refused.Refused, unrelated.Command = []string{"fixture operation refused"}, "echo unrelated"
+	collision := review.ProbeRun{Ref: "probe-2", Command: "probe-1", Status: &seven, Tree: greenTree}
+	badFirst, okSecond := bad, ok
+	badFirst.Ref, okSecond.Ref = ok.Ref, bad.Ref
+	const unknown = "did not run in this review"
+	for _, tc := range []struct {
+		name, ref string
+		runs      []review.ProbeRun
+		problems  []string // nil accepts; otherwise all fragments must be in the reason
+	}{
+		{"retained", "probe-1", []review.ProbeRun{ok}, nil},
+		{"unknown", "probe-99", []review.ProbeRun{ok}, []string{unknown}},
+		{"output is not a record", "probe-1", nil, []string{unknown}},
+		{"not a whole token", "probe-1\n", []review.ProbeRun{ok}, []string{unknown}},
+		{"prose is not a token", "passed via probe-1", []review.ProbeRun{ok}, []string{unknown}},
+		{"partial command", "cat app", []review.ProbeRun{ok}, []string{unknown}},
+		{"missing status", "probe-1", []review.ProbeRun{missingStatus}, []string{"no exit status"}},
+		{"missing tree", "probe-1", []review.ProbeRun{missingTree}, []string{"no recorded tree"}},
+		{"stale", "probe-1", []review.ProbeRun{stale}, []string{otherTree, greenTree}},
+		{"restriction", "probe-1", []review.ProbeRun{refused}, []string{"unrun-by-environment", "fixture operation refused"}},
+		{"irrelevant", "probe-1", []review.ProbeRun{unrelated}, []string{"names no file or directory"}},
+		{"superseded success", "probe-1", []review.ProbeRun{ok, bad}, []string{"not the latest run"}},
+		{"exact command checks latest failure", ok.Command, []review.ProbeRun{ok, bad}, []string{"exit status 7"}},
+		{"earlier failure retains its status", "probe-1", []review.ProbeRun{badFirst, okSecond}, []string{"exit status 7"}},
+		{"latest reference succeeds", "probe-2", []review.ProbeRun{badFirst, okSecond}, nil},
+		{"exact command wins a collision", "probe-1", []review.ProbeRun{ok, collision}, []string{"names no file or directory"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := (review.Session{ProbeRuns: tc.runs}).Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Checkpoint = &review.Checkpoint{Session: raw}
+			args := decodeArgs(t, fmt.Sprintf(`{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":%q,"met":true}]}`, tc.ref))
+			input := []any{map[string]any{"type": "function_call_output", "call_id": "fake", "output": "exit status: 0\nprobe ref: probe-1\n\n"}}
+			v, problems, err := review.Validate(in, h, args, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.problems == nil {
+				if v == nil || len(problems) != 0 {
+					t.Fatalf("recorded evidence was not accepted: %v", problems)
+				}
+				eq(t, "submitted reference", v.Requirements[0].Ref, tc.ref)
+				return
+			}
+			if v != nil || len(problems) != 1 {
+				t.Fatalf("want one refusal, got verdict %v and problems %v", v, problems)
+			}
+			for _, reason := range tc.problems {
+				if !strings.Contains(problems[0], reason) {
+					t.Errorf("refusal %q does not explain %q", problems[0], reason)
+				}
+			}
+		})
+	}
+}
+
 // TestValidateIdentifiesRequirementsByNormalizedText pins the identity of a requirement through
 // review.Validate (item validate-requirements): its text without leading and trailing whitespace,
 // each run of whitespace as one space, letter case ignored. Entries of one identity are kept once

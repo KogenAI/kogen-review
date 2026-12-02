@@ -1,0 +1,206 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/provider"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-review/review"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+const fixedFilter = `for n in 0 1 2 3; do
+ if [ "$n" -lt "$1" ]; then echo "$n"; fi
+done
+`
+const strictCall = `sh app.txt 2`
+const zeroCall = `sh app.txt 0`
+const cutoffBatch = `set -e
+strict=$(` + strictCall + `)
+test "$strict" = "$(printf '0\n1')"
+echo strict-ok
+zero=$(` + zeroCall + `)
+test -z "$zero"
+echo zero-ok`
+const reqStrict = "Keep only values strictly below the cutoff."
+const reqZero = "Keep no values at zero cutoff."
+
+func refTool(name string, args any) *provider.Response {
+	b, _ := json.Marshal(args)
+	return &provider.Response{Items: []map[string]any{{"type": "function_call", "call_id": "call-" + name, "name": name, "arguments": string(b)}}}
+}
+func refCite(a, b string) *provider.Response {
+	req := func(q, r string) any { return review.Requirement{Requirement: q, Evidence: "probe", Ref: r, Met: true} }
+	return refTool("submit_review", map[string]any{"verdict": "approve", "findings": []any{}, "requirements": []any{req(reqStrict, a), req(reqZero, b)}})
+}
+
+type refEnv struct {
+	*fakeEnv
+	in                                                             review.Input
+	kind, id, shellResult, summary, rejection, probeTree, verified string
+	turn                                                           int
+	reset                                                          bool
+}
+
+func (e *refEnv) tree() string {
+	tree, err := e.in.Candidate.Repo.Tree(e.in.Candidate.Start, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return tree
+}
+func (e *refEnv) Verify(context.Context) (verify.Pass, error) {
+	cmd := exec.Command("sh", "app.txt", "3")
+	cmd.Dir = e.in.Candidate.Root
+	out, err := cmd.Output()
+	if err != nil || string(out) != "0\n1\n2\n" {
+		return verify.Pass{}, fmt.Errorf("delivery check: %q %v", out, err)
+	}
+	e.verified = e.tree()
+	return verify.Pass{N: 2, Clean: true, Green: true, Tree: e.verified}, nil
+}
+
+var refStop = errors.New("end of scripted reviewer")
+
+func (e *refEnv) Request(_ context.Context, r review.Request) (*provider.Response, []any, error) {
+	shell := func(c string) *provider.Response { return refTool("shell", map[string]string{"command": c}) }
+	edit := func(text string) *provider.Response {
+		return refTool("write_file", map[string]string{"path": "app.txt", "content": text})
+	}
+	out := lastOutput(r)
+	var answer *provider.Response
+	switch e.turn {
+	case 0:
+		answer = edit(fixedFilter)
+	case 1:
+		c := cutoffBatch
+		if e.kind == "failed" {
+			c += "\nexit 7"
+		}
+		if e.kind == "unrelated" {
+			c = "echo unrelated"
+		}
+		answer = shell(c)
+	case 2:
+		e.shellResult = out
+		e.probeTree = e.tree()
+		// All command stdout and the shell's status header are known. Read the token
+		// from the remaining Kogen metadata, not from the command or a guessed index.
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "exit status:") || line == "strict-ok" || line == "zero-ok" || line == "unrelated" {
+				continue
+			}
+			parts := strings.Fields(line)
+			for _, field := range parts {
+				tok := strings.Trim(field, "`'\"()[]{}<>,.;")
+				word := strings.ToLower(strings.Trim(tok, ":="))
+				switch word {
+				case "ref", "probe", "reference", "id", "kogen", "run", "shell", "recorded", "probe_ref", "probe_id", "=", ":", "":
+					continue
+				}
+				_, v, has := strings.Cut(tok, "=")
+				if has {
+					tok = v
+				}
+				if tok != "" {
+					e.id = tok
+					break
+				}
+			}
+		}
+		switch e.kind {
+		case "accepted", "exact":
+			answer = refCite(strictCall, zeroCall)
+		case "stale":
+			answer = edit(fixedFilter + "# later reviewer edit\n")
+		case "unknown":
+			id := regexp.MustCompile(`[0-9]+$`).ReplaceAllString(e.id, "999999")
+			if id == e.id {
+				id += "-missing"
+			}
+			answer = refCite(id, id)
+		default:
+			answer = refCite(e.id, e.id)
+		}
+	case 3:
+		switch e.kind {
+		case "accepted", "exact":
+			if !e.reset {
+				e.summary = out
+				e.reset = true
+				return nil, nil, sys.Fail("candidate", "context_budget_exceeded", "scripted window full", 1)
+			}
+			id := e.id
+			if e.kind == "exact" {
+				id = cutoffBatch
+			}
+			answer = refCite(id, id)
+		case "stale":
+			answer = refCite(e.id, e.id)
+		default:
+			e.rejection = out
+			return nil, nil, refStop
+		}
+	default:
+		e.rejection = out
+		return nil, nil, refStop
+	}
+	e.turn++
+	return answer, r.Input, nil
+}
+
+func TestRecordedReferenceJourney(t *testing.T) {
+	in, h := newReview(t)
+	root := in.Candidate.Root
+	writeFile(t, filepath.Join(root, "app.txt"), strings.Replace(fixedFilter, "-lt", "-le", 1))
+	cmd := exec.Command("sh", "-n", "app.txt")
+	cmd.Dir = root
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	e := &refEnv{fakeEnv: h, in: in, kind: os.Getenv("REF_CASE")}
+	in.Candidate.Tree = e.tree()
+	in.Evidence.Pass.Tree = in.Candidate.Tree
+	in.Intent.Text = reqStrict + "\n" + reqZero + "\n"
+	e.in = in
+	res, err := (review.Independent{}).Review(context.Background(), in, e)
+	stop := ""
+	if err != nil {
+		stop = err.Error()
+	}
+	record := map[string]any{}
+	commit := ""
+	head := git(t, root, nil, "rev-parse", "HEAD")
+	if err == nil && res.Record.Verdict == "approve" && res.Pass.Green {
+		record = readJSON(t, filepath.Join(h.dir, review.File(1)))
+		git(t, root, nil, "add", "-A")
+		git(t, root, nil, "commit", "-qm", "deliver")
+		commit = git(t, root, nil, "rev-parse", "HEAD^{tree}")
+	}
+	var session review.Session
+	if len(h.saves) > 0 {
+		s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session = s
+	}
+	report := map[string]any{"kind": e.kind, "id": e.id, "shell": e.shellResult, "summary": e.summary, "rejection": e.rejection, "stop": stop, "initial": in.Candidate.Tree, "probe": e.probeTree, "final": e.tree(), "verified": e.verified, "pass": res.Pass.Tree, "approved": res.Record.Tree, "green": res.Pass.Green, "verdict": res.Record.Verdict, "commit": commit, "moved": head != git(t, root, nil, "rev-parse", "HEAD"), "record": record, "runs": session.ProbeRuns, "windows": len(session.Windows), "batch": cutoffBatch, "requirements": []string{reqStrict, reqZero}}
+	b, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(os.Getenv("REF_REPORT"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}

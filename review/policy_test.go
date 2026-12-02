@@ -184,7 +184,7 @@ func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
 	if strings.Contains(text, reviewerOldSentence) || strings.Count(text, reviewerBatchParagraph) != 1 {
 		t.Fatal("reviewer must replace exactly the old batching sentence")
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != "922cd41d5634d83100e8b80fbfe80cde2dd026acb0e29fa65d9b190d44b3ec31" {
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != "94814bf42f84e70ed03cb6a447b8f8e56711d55841812b0b53221e57c30d2d95" {
 		t.Fatalf("reviewer hash = %s", got)
 	}
 	data, err := os.ReadFile("testdata/defs_golden.json")
@@ -213,6 +213,17 @@ func TestRequirementsRuleNamesWhatAnAcceptanceRefContains(t *testing.T) {
 	}
 	if strings.Count(ReviewerInstructions(), want) != 1 || strings.Count(reviewTask, want) != 1 || strings.Count(reviewPartsTask, want) != 1 {
 		t.Fatal("a review text does not carry the new ref clause exactly once")
+	}
+}
+
+// Only native Review owns the shell history needed to resolve a recorded token.
+func TestNativeReviewExplainsBothProbeCitations(t *testing.T) {
+	const forms = "either the exact shell command (its latest run counts) or the whole token from the shell result's probe ref metadata as ref"
+	if strings.Count(ReviewerInstructions(), forms) != 1 {
+		t.Fatal("native Review does not explain both probe citation forms")
+	}
+	if strings.Contains(reviewTask, "probe ref metadata") || strings.Contains(reviewPartsTask, "probe ref metadata") {
+		t.Fatal("external Review must not offer native probe references")
 	}
 }
 

@@ -279,7 +279,8 @@ func shellCall(command string) *provider.Response {
 func TestIndependentReviewRecordsItsProbesAndRequirements(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
-	h.answers = []*provider.Response{shellCall("cat app.txt"), submitReview(`{"verdict":"approve","findings":[]}`)}
+	const empty = `{"verdict":"approve","findings":[]}`
+	h.answers = []*provider.Response{submitReview(empty)}
 	if _, err := (review.Independent{}).Review(context.Background(), in, h); err != nil {
 		t.Fatal(err)
 	}
@@ -287,39 +288,84 @@ func TestIndependentReviewRecordsItsProbesAndRequirements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deepEq(t, "session-probes checkpoint", s.Probes, []string{"cat app.txt"})
-	zero := 0
-	deepEq(t, "session-probe-runs checkpoint", s.ProbeRuns, []review.ProbeRun{{Command: "cat app.txt", Status: &zero, Tree: greenTree}})
+	eq(t, "empty probe history", len(s.Probes)+len(s.ProbeRuns), 0)
 	rec := readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))
 	deepEq(t, "review-requirements empty", rec["requirements"], any([]any{}))
+	if _, found := rec["probe_runs"]; found {
+		t.Error("the review record added probe history without a run")
+	}
 
-	// A repair round carries the probes forward, and a probe cited after it has run is accepted.
+	// Repair feedback carries the ordered observations without replaying either one.
 	in, h = newReview(t)
 	writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), otherText)
-	const cited = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"cat app.txt","met":true}]}`
-	h.answers = []*provider.Response{shellCall("cat app.txt"), submitReview(cited), submitReview(cited)}
+	const cited = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"probe-3","met":true}]}`
+	const failed = "cat app.txt; exit 7"
+	h.answers = []*provider.Response{shellCall(failed), shellCall("cat app.txt"), shellCall("cat app.txt"), submitReview(cited), submitReview(cited)}
 	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: otherTree}}
 	ap, err := review.Independent{}.Review(context.Background(), in, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eq(t, "session-probes repaired requests", len(h.requests), 3)
+	eq(t, "session-probes repaired requests", len(h.requests), 5)
 	eq(t, "session-probes repaired record", ap.Record.Verdict, "approve")
-	var carried bool
+	eq(t, "failed result metadata", lastOutput(h.requests[1]), "exit status: 7\nprobe ref: probe-1\n\n"+otherText)
+	eq(t, "first successful result metadata", lastOutput(h.requests[2]), "exit status: 0\nprobe ref: probe-2\n\n"+otherText)
+	eq(t, "repeated result metadata", lastOutput(h.requests[3]), "exit status: 0\nprobe ref: probe-3\n\n"+otherText)
+	zero, seven := 0, 7
+	want := []review.ProbeRun{
+		{Ref: "probe-1", Command: failed, Status: &seven, Tree: otherTree},
+		{Ref: "probe-2", Command: "cat app.txt", Status: &zero, Tree: otherTree},
+		{Ref: "probe-3", Command: "cat app.txt", Status: &zero, Tree: otherTree},
+	}
+	var saved *review.Checkpoint
 	for _, c := range h.saves {
-		if s, err := review.DecodeSession(c.Session); err == nil && s.Repaired && slices.Equal(s.Probes, []string{"cat app.txt"}) && len(s.ProbeRuns) == 1 && len(s.Listed) == 1 {
-			if s.Requests < 2 {
+		s, err := review.DecodeSession(c.Session)
+		if err == nil && c.Stage == route.StageReview && s.Repaired && len(s.Listed) == 1 {
+			deepEq(t, "session-probes checkpoint commands", s.Probes, []string{failed, "cat app.txt", "cat app.txt"})
+			deepEq(t, "session-probe-runs checkpoint", s.ProbeRuns, want)
+			if s.Requests < 4 {
 				t.Errorf("repair feedback lost request count: %d", s.Requests)
 			}
-			carried = true
+			saved = &c
 		}
 	}
-	if !carried {
-		t.Error("session-probes: no checkpoint after the repair round kept the probes")
+	if saved == nil {
+		t.Fatal("session-probes: no checkpoint after the repair round kept the probes")
 	}
-	rec = readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))
-	reqs, _ := rec["requirements"].([]any)
-	eq(t, "review-requirements entries", len(reqs), 1)
+	checkRecord := func(refs ...string) {
+		t.Helper()
+		var record struct {
+			Requirements []review.Requirement `json:"requirements"`
+			ProbeRuns    []review.ProbeRun    `json:"probe_runs"`
+		}
+		raw, err := os.ReadFile(filepath.Join(in.Run.Dir, review.File(1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &record); err != nil {
+			t.Fatal(err)
+		}
+		deepEq(t, "saved run history", record.ProbeRuns, want)
+		var requirements []review.Requirement
+		for i, ref := range refs {
+			requirements = append(requirements, review.Requirement{Requirement: fmt.Sprintf("R%d", i+1), Evidence: "probe", Ref: ref, Met: true})
+		}
+		deepEq(t, "saved requirements", record.Requirements, requirements)
+	}
+	checkRecord("probe-3")
+
+	// Resume from that checkpoint, keep the old citation, and append a new run.
+	in.Checkpoint = saved
+	h.answers = []*provider.Response{shellCall("cat ./app.txt"), submitReview(`{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"probe-3","met":true},{"requirement":"R2","evidence":"probe","ref":"probe-4","met":true}]}`)}
+	resumed, err := review.Independent{}.Resume(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "resumed approved tree", resumed.Record.Tree, otherTree)
+	eq(t, "resumed requests", len(h.requests), 7)
+	eq(t, "resumed probe metadata", lastOutput(h.requests[6]), "exit status: 0\nprobe ref: probe-4\n\n"+otherText)
+	want = append(want, review.ProbeRun{Ref: "probe-4", Command: "cat ./app.txt", Status: &zero, Tree: otherTree})
+	checkRecord("probe-3", "probe-4")
 }
 
 // lastOutput is the text of the last item of a request's input: the tool result it ends with.
@@ -445,7 +491,7 @@ func TestThirdRequestSequence(t *testing.T) {
 			word := []string{"one", "two"}[i]
 			expected = slices.Concat(expected, []any{
 				map[string]any{"type": "function_call", "call_id": "call-shell", "name": "shell", "arguments": `{"command":"echo ` + word + `"}`},
-				map[string]any{"type": "function_call_output", "call_id": "call-shell", "output": "exit status: 0\n" + word + "\n"},
+				map[string]any{"type": "function_call_output", "call_id": "call-shell", "output": fmt.Sprintf("exit status: 0\nprobe ref: probe-%d\n\n%s\n", i+1, word)},
 			})
 		}
 	}

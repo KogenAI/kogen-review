@@ -1,0 +1,10 @@
+{
+  "None": false,
+  "Path": ".kogen/models/review-recorded-probe-references/model.qnt",
+  "Invariants": [
+    "BoundProof"
+  ],
+  "Seed": "41",
+  "Samples": "500",
+  "Steps": "12"
+}
