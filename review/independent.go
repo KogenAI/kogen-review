@@ -170,6 +170,13 @@ type Session struct {
 	// tree right after the call: what a probe a requirement cites is judged by.
 	ProbeRuns      []ProbeRun     `json:"probe_runs,omitempty"`
 	FocusRequested []FocusRequest `json:"focus_requested,omitempty"`
+	// FocusGranted are the focused-check rooms an explicit reopen of an exhausted evidence-only
+	// stop granted, keyed by tree and requirement identity like FocusRequested: a room recorded
+	// for a tree and requirement is never granted again. FocusOpen marks the one open request the
+	// latest grant allows before the working budget restricts requests again; it is cleared once
+	// that request has been answered.
+	FocusGranted []FocusRequest `json:"focus_granted,omitempty"`
+	FocusOpen    bool           `json:"focus_open,omitempty"`
 	// Listed are the requirement texts of the submissions of this review that were accepted (a
 	// refused submission lists nothing), one text per identity (the text without leading and
 	// trailing whitespace, each run of whitespace as one space, letter case ignored) in its first
@@ -435,6 +442,29 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		}
 		return Result{Record: record, Repairs: r.sess.RepairRounds}, err
 	}
+	// An explicit native reopen of the exact evidence-only working-budget stop gets one bounded
+	// focused-check room: the saved verdict is changes whose only ground is unmet requirements
+	// with evidence none, the working budget was spent, no check ran or was refused, and the
+	// fresh green pass is of the very tree the verdict judged. A room already granted for that
+	// tree and requirement is never granted again.
+	var granted []Requirement
+	if !r.external && verdict.Verdict == "changes" && pass.Green && pass.Tree == r.sess.Tree && r.sess.Requests >= reviewWorkingBudget {
+		state, _, err := r.focusState(pass.Tree)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, q := range evidenceOnlyGround(state, verdict.Requirements, verdict.Findings) {
+			if !slices.ContainsFunc(r.sess.FocusGranted, func(f FocusRequest) bool {
+				return f.Tree == pass.Tree && identity(f.Requirement) == identity(q.Requirement)
+			}) {
+				r.sess.FocusGranted = append(r.sess.FocusGranted, FocusRequest{Tree: pass.Tree, Requirement: q.Requirement})
+				granted = append(granted, q)
+			}
+		}
+		if len(granted) > 0 {
+			r.sess.FocusOpen = true
+		}
+	}
 	attempts := append(slices.Clone(r.sess.Attempts), Submitted{
 		Pass: r.pass.N, Tree: r.sess.Tree, Verdict: verdict.Verdict, Findings: verdict.Findings,
 	})
@@ -458,6 +488,14 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		"Use the actual results, including failures and unrun items. Do not infer an operator\n" +
 		"explanation. Submit changes if unresolved, or explicitly approve after resolving it;\n" +
 		"edits still require ordinary external exact verification before commit.\n"
+	if len(granted) > 0 {
+		var room strings.Builder
+		room.WriteString("The working budget is spent, but this reopen allows one focused check before your decision: the next request may run one focused shell check of the unresolved requirement on the current tree; cite its exact command in your verdict. After it, every request must answer with a verdict:\n")
+		for _, q := range granted {
+			room.WriteString("- " + q.Requirement + "\n")
+		}
+		feedback += room.String()
+	}
 	delivery, _, err := deliverySection(r.in.Candidate, r.seenTree(), pass.Tree)
 	if err != nil {
 		return Result{}, err
@@ -468,7 +506,7 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		r.sess.GreenTree = pass.Tree
 	}
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -693,7 +731,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	}
 	r.pass = final
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -774,6 +812,11 @@ func failureIdentities(p verify.Pass) []string {
 // allowance again ends this review without a verdict (run.invalidStop).
 const reviewBudgetNotice = "Your review working budget is spent. "
 
+// reviewWorkingBudget is the request count at which the working budget is spent and every
+// further request must answer with a verdict, unless a reopened review holds an open
+// focused-check room (Session.FocusOpen).
+const reviewWorkingBudget = 12
+
 // noToolReminderCap is the most reminders a review gives for prose-only turns.
 const noToolReminderCap = 3
 
@@ -797,7 +840,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		prevUnread = r.sess.PrevUnread
 	}
 	for {
-		overBudget := r.sess.Requests >= 12
+		overBudget := r.sess.Requests >= reviewWorkingBudget && !r.sess.FocusOpen
 		r.sess.Requests++
 		if err := r.save(route.StageReview); err != nil {
 			return Verdict{}, err
@@ -868,6 +911,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		if err != nil {
 			return Verdict{}, err
 		}
+		// The one open request a granted focused-check room allowed has been answered.
+		r.sess.FocusOpen = false
 		// The reminder request is over: ordinary tool choice again.
 		r.sess.Remind = false
 		r.sess.Usage = r.sess.Usage.Plus(ResponseTokens(r.sess.Role, resp))
@@ -1261,40 +1306,14 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 		if err != nil {
 			return nil, nil, err
 		}
-		var unmet []Requirement
-		only := state == "unavailable"
-		for _, q := range requirements {
-			if !q.Met {
-				unmet = append(unmet, q)
-				if q.Evidence != "none" {
-					only = false
-				}
+		for _, q := range evidenceOnlyGround(state, requirements, findings) {
+			if !slices.ContainsFunc(r.sess.FocusRequested, func(f FocusRequest) bool { return f.Tree == tree && identity(f.Requirement) == identity(q.Requirement) }) {
+				r.sess.FocusRequested = append(r.sess.FocusRequested, FocusRequest{Tree: tree, Requirement: q.Requirement})
+				problems = append(problems, `requirement "`+q.Requirement+`" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit the same changes verdict with a blocking finding that states the concrete reason it cannot run`)
 			}
 		}
-		for _, f := range findings {
-			if f["severity"] == "blocking" {
-				quoted := false
-				for _, q := range unmet {
-					if quotes([]map[string]any{f}, q.Requirement) {
-						quoted = true
-						break
-					}
-				}
-				if !quoted {
-					only = false
-				}
-			}
-		}
-		if only && len(unmet) > 0 {
-			for _, q := range unmet {
-				if !slices.ContainsFunc(r.sess.FocusRequested, func(f FocusRequest) bool { return f.Tree == tree && identity(f.Requirement) == identity(q.Requirement) }) {
-					r.sess.FocusRequested = append(r.sess.FocusRequested, FocusRequest{Tree: tree, Requirement: q.Requirement})
-					problems = append(problems, `requirement "`+q.Requirement+`" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit the same changes verdict with a blocking finding that states the concrete reason it cannot run`)
-				}
-			}
-			if len(problems) > 0 {
-				return nil, problems, nil
-			}
+		if len(problems) > 0 {
+			return nil, problems, nil
 		}
 	}
 	for _, q := range requirements {
@@ -1564,6 +1583,45 @@ func (e *evidenceCheck) current() (string, error) {
 		e.tree, e.read = tree, true
 	}
 	return e.tree, nil
+}
+
+// evidenceOnlyGround are the unmet requirements of a changes verdict whose only ground is
+// requirements with no evidence: the recorded focused-check state is unavailable, every unmet
+// requirement has evidence none and every blocking finding quotes an unmet requirement. It is
+// nil when the verdict has any other ground (a substantive finding, an unmet requirement cited
+// with evidence, or a check that ran or was refused).
+func evidenceOnlyGround(state string, requirements []Requirement, findings []map[string]any) []Requirement {
+	if state != "unavailable" {
+		return nil
+	}
+	var unmet []Requirement
+	for _, q := range requirements {
+		if !q.Met {
+			if q.Evidence != "none" {
+				return nil
+			}
+			unmet = append(unmet, q)
+		}
+	}
+	if len(unmet) == 0 {
+		return nil
+	}
+	for _, f := range findings {
+		if f["severity"] != "blocking" {
+			continue
+		}
+		quoted := false
+		for _, q := range unmet {
+			if quotes([]map[string]any{f}, q.Requirement) {
+				quoted = true
+				break
+			}
+		}
+		if !quoted {
+			return nil
+		}
+	}
+	return unmet
 }
 
 // focusState describes the review's recorded checks against the judged tree.

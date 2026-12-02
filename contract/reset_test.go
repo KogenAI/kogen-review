@@ -534,3 +534,37 @@ func TestFocusRequestSurvivesReset(t *testing.T) {
 		deepEq(t, "focus retained", s.FocusRequested, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
 	}
 }
+
+// TestFocusRoomSurvivesReset pins that a granted focused-check room and its open marker travel
+// through a working-window reset: the open request the Env refuses over the ceiling is re-sent
+// still open, with the grant and the marker kept, and the marker is cleared only once the request
+// was answered.
+func TestFocusRoomSurvivesReset(t *testing.T) {
+	t.Parallel()
+	in, h := newCeilingReview(t, 0)
+	h.readAll = true
+	h.refuseNext = 1
+	pass := greenPass()
+	raw, err := evidenceOnlyStopSession(14, nil).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
+	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
+	h.answers = []*provider.Response{submitReview(objection)}
+	_, err = review.Independent{}.Resume(context.Background(), in, h)
+	wantError(t, "room-reset stop", err, "candidate", "review_blocked")
+	eq(t, "room-reset refusals", len(h.refusals), 1)
+	for i, s := range h.sessions {
+		deepEq(t, fmt.Sprintf("room-reset session %d grant", i), s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
+		eq(t, fmt.Sprintf("room-reset session %d open", i), s.FocusOpen, true)
+	}
+	eq(t, "room-reset re-sent open", h.requests[0].ForceTool, "")
+	s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "room-reset marker cleared", s.FocusOpen, false)
+	deepEq(t, "room-reset grant kept", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
+}
