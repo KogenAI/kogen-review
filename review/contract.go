@@ -26,7 +26,8 @@ import (
 // Reviewer is an independent review and repair of a green candidate (chapter 06): the native
 // reviewer (Independent) or one served by an external executor (External).
 type Reviewer interface {
-	// Review reviews in.Evidence.Pass, a green pass of the candidate.
+	// Review starts a fresh independent review of in.Evidence.Pass, a green pass
+	// of the candidate (including a caller's explicit review_only retry).
 	Review(ctx context.Context, in Input, env Env) (Result, error)
 	// Resume continues the review in.Checkpoint saved (stage review, review_verify or
 	// review_retry_verify).
@@ -285,9 +286,10 @@ type Env interface {
 	// Prepare makes the opening conversation of a fresh review of m, the material the review made,
 	// in the working window: the observations of an earlier review are not carried into it.
 	Prepare(tree string, m MaterialSet, role project.Role, instructions string, defs, diagnostic []any) ([]any, error)
-	// Unread are the pinned parts a conversation has not read; Delivered records the delivery;
-	// Prefill appends the pinned source to a reopened conversation; Custody checks every archived
-	// working-context window.
+	// Unread reports the required pinned parts not evidenced by the supplied conversation
+	// of this review, which may be a completed prefix or a projection for read guidance.
+	// Delivered records delivery; Prefill appends fitting pinned source data to a native
+	// request; Custody checks every archived working-context window.
 	Unread(input []any) ([]string, error)
 	Delivered(input []any) error
 	Prefill(role project.Role, instructions string, defs, input []any) ([]any, error)

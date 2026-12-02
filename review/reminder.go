@@ -24,6 +24,6 @@ func reminderText(problems, unread []string) string {
 	if len(unread) == 0 {
 		return text + "Call submit_review."
 	}
-	return text + fmt.Sprintf("%d pinned part(s) unread; call read_file on %s before a verdict.",
+	return text + fmt.Sprintf("%d pinned part(s) unread; call read_file on %s before a verdict. Use separate read_file calls in one response when the group fits.",
 		len(unread), strings.Join(unread[:min(maxReminderParts, len(unread))], ", "))
 }

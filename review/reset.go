@@ -43,6 +43,21 @@ func isModelItem(item any) bool {
 	return m["type"] == "function_call" || m["type"] == "reasoning" || m["role"] == "assistant"
 }
 
+// completedInput excludes the trailing outputs and user messages that have
+// not yet reached a response. With no model items, only the opening can remain.
+func completedInput(input []any) []any {
+	for i := len(input) - 1; i >= 0; i-- {
+		if isModelItem(input[i]) {
+			return input[:i+1]
+		}
+	}
+	i := 0
+	for i < len(input) && asItem(input[i])["role"] == "user" && !isHandoff(input[i]) {
+		i++
+	}
+	return input[:i]
+}
+
 func isHandoff(item any) bool {
 	m := asItem(item)
 	text, _ := m["content"].(string)
@@ -98,19 +113,11 @@ func (r *run) reset(refused error, force *string, notice *string) (map[string]an
 		}
 		opening = append(opening, item)
 	}
-	last := -1
-	for i, item := range w {
-		if isModelItem(item) {
-			last = i
-		}
-	}
-	delivered, pending := opening, []any(nil)
-	switch {
-	case last >= 0:
-		delivered, pending = w[:last+1], w[last+1:]
-	case len(opening) < len(w) && isHandoff(w[len(opening)]):
-		// A refused post-reset conversation: what follows its handoff had not reached the model.
-		pending = w[len(opening)+1:]
+	delivered := completedInput(w)
+	pending := w[len(delivered):]
+	if len(pending) > 0 && isHandoff(pending[0]) {
+		// A refused post-reset conversation: its handoff was not delivered either.
+		pending = pending[1:]
 	}
 
 	submits := map[any]bool{}
@@ -218,6 +225,9 @@ func (r *run) reset(refused error, force *string, notice *string) (map[string]an
 
 	r.sess.Windows = append(slices.Clone(r.sess.Windows), window)
 	r.sess.ResetUnread = unread
+	if r.sess.PendingRead == readQueued {
+		r.sess.PendingRead = readRetry
+	}
 	r.sess.Input = input
 	event := map[string]any{
 		"event": "review_window_reset", "review": n, "window": file, "trigger": trigger,

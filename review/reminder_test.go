@@ -28,7 +28,7 @@ func TestReminderTextJoinsProblemsAndCallsSubmitReview(t *testing.T) {
 
 func TestReminderTextStatesCountAndNamesUnreadIDsInOrder(t *testing.T) {
 	got := reminderText([]string{"unread parts"}, []string{"p1", "p2"})
-	want := "Not a valid verdict: unread parts. 2 pinned part(s) unread; call read_file on p1, p2 before a verdict."
+	want := "Not a valid verdict: unread parts. 2 pinned part(s) unread; call read_file on p1, p2 before a verdict. Use separate read_file calls in one response when the group fits."
 	if got != want {
 		t.Fatalf("reminderText = %q, want %q", got, want)
 	}
@@ -40,7 +40,7 @@ func TestReminderTextNamesAtMostEightUnreadIDsButStatesFullCount(t *testing.T) {
 		unread = append(unread, fmt.Sprintf("p%d", i))
 	}
 	got := reminderText([]string{"unread parts"}, unread)
-	want := "Not a valid verdict: unread parts. 10 pinned part(s) unread; call read_file on p1, p2, p3, p4, p5, p6, p7, p8 before a verdict."
+	want := "Not a valid verdict: unread parts. 10 pinned part(s) unread; call read_file on p1, p2, p3, p4, p5, p6, p7, p8 before a verdict. Use separate read_file calls in one response when the group fits."
 	if got != want {
 		t.Fatalf("reminderText = %q, want %q", got, want)
 	}

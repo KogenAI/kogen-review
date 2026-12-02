@@ -149,8 +149,9 @@ type Session struct {
 	// the review's turns for the record of a review that ends because of prose-only turns.
 	// Remind marks the pending reminder: the next request requires read_file while parts
 	// are unread, otherwise submit_review, where the route supports it.
-	// PrevUnread is the unread-part count of the last unread rejection or post-target turn (the progress
-	// exemption). Reopened marks the reopened conversation of a blocked review. All of them
+	// PrevUnread retains the last unread count for the below-target changes-verdict allowance
+	// and to distinguish the first unread working-budget turn from a stall.
+	// Reopened marks the reopened conversation of a blocked review. All of them
 	// travel with the checkpoint, so an interruption or a working-window reset keeps them.
 	Rejected       int  `json:"rejected_verdicts,omitempty"`
 	NoTool         int  `json:"no_tool_reminders,omitempty"`
@@ -161,6 +162,9 @@ type Session struct {
 	Remind         bool `json:"remind,omitempty"`
 	PrevUnread     int  `json:"prev_unread,omitempty"`
 	Reopened       bool `json:"reopened,omitempty"`
+	// PendingRead tracks the bounded opportunity for queued required output to reach a
+	// response; it is not delivery credit and survives interruption.
+	PendingRead pendingRead `json:"pending_read,omitempty"`
 	// Repaired: a verdict of this review was already judged and sent back, so the pass it now
 	// works from may hold the reviewer's own verified edits rather than the builder's tree.
 	Repaired bool `json:"repaired,omitempty"`
@@ -817,8 +821,8 @@ func failureIdentities(p verify.Pass) []string {
 const reviewBudgetNotice = "Your review working budget is spent. "
 
 // reviewWorkingBudget is the request count at which the working budget is spent and every
-// further request must answer with a verdict, unless a reopened review holds an open
-// focused-check room (Session.FocusOpen).
+// further request must read remaining required source or answer with a verdict, unless
+// a reopened review holds an open focused-check room (Session.FocusOpen).
 const reviewWorkingBudget = 12
 
 // noToolReminderCap is the most reminders a review gives for prose-only turns.
@@ -837,12 +841,31 @@ func budgetNotice(input []any, notice string) []any {
 	return append(out, map[string]any{"role": "user", "content": notice})
 }
 
+// pendingRead is the allowance state since the last delivered required part.
+// A lost first batch can be queued once more after a ceiling refusal.
+type pendingRead int
+
+const (
+	readQueued pendingRead = iota + 1
+	readRetry
+	readSpent
+)
+
+func deliveredParts(before, after []string) bool {
+	remaining := make(map[string]bool, len(after))
+	for _, p := range after {
+		remaining[p] = true
+	}
+	for _, p := range before {
+		if !remaining[p] {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *run) converse(ctx context.Context) (Verdict, error) {
 	env := r.env
-	prevUnread := -1
-	if r.sess.PrevUnread > 0 {
-		prevUnread = r.sess.PrevUnread
-	}
 	for {
 		overBudget := r.sess.Requests >= reviewWorkingBudget && !r.sess.FocusOpen
 		r.sess.Requests++
@@ -874,6 +897,17 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				"event": "review_tool_choice", "review": r.in.Number, "tool": tool, "mode": mode,
 				"unread": len(unread), "rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
 			})
+		}
+		// Snapshot the delivered inventory before the request (not the inventory
+		// projected by tool outputs or prefills queued in its input).
+		var before []string
+		if overBudget && !r.external {
+			var err error
+			before, err = r.unread(completedInput(r.sess.Input))
+			if err != nil {
+				return Verdict{}, err
+			}
+			before = slices.Clone(before)
 		}
 		send := func() (*provider.Response, []any, error) {
 			requestSession := r.sess
@@ -910,6 +944,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			}
 			env.Event(event)
 			env.Progress(progress)
+			before = r.sess.ResetUnread
 			resp, active, err = send()
 		}
 		if err != nil {
@@ -924,6 +959,20 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			return Verdict{}, err
 		}
 		input := slices.Concat(active, tools.Replay(resp.Items))
+		var unread []string
+		advanced := false
+		if overBudget && !r.external {
+			unread, err = r.unread(completedInput(input))
+			if err != nil {
+				return Verdict{}, err
+			}
+			advanced = deliveredParts(before, unread)
+			if advanced {
+				r.sess.PendingRead = 0
+			} else if r.sess.PendingRead == readQueued {
+				r.sess.PendingRead = readSpent
+			}
+		}
 		calls := tools.Calls(resp.Items)
 		if required {
 			r.sess.ForcedRequests++
@@ -947,6 +996,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		var verdict *Verdict
 		var problems []string
 		focusExempt := false
+		sourceOnly := 0
+		changes := false
 		for i := range calls {
 			call := calls[i]
 			if err := env.Err(); err != nil {
@@ -983,7 +1034,9 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 					continue
 				}
 				beforeFocus := len(r.sess.FocusRequested)
-				v, probs, err := r.validate(args, input)
+				v, probs, missing, err := r.validateSubmission(args, input)
+				sourceOnly = missing
+				changes = args["verdict"] == "changes"
 				focusExempt = len(r.sess.FocusRequested) > beforeFocus
 				if err != nil {
 					return Verdict{}, err
@@ -1058,16 +1111,11 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				outs = append(outs, call.Output(result))
 			}
 		}
-		// Only reads already carried to this model response count as progress. The
-		// outputs below still get a turn to reach it before consuming an allowance.
-		if overBudget && !r.external && verdict == nil && problems == nil {
-			unread, err := r.unread(input)
-			if err != nil {
-				return Verdict{}, err
-			}
-			if len(unread) > 0 {
-				problems = []string{fmt.Sprintf("%d pinned part(s) unread; read them before a verdict; no reading progress", len(unread))}
-			}
+		// An ordinary tool turn past the target needs delivery progress while
+		// source remains unread. A refusal qualifies only for missing source.
+		waiting := overBudget && !r.external && len(calls) > 0 && verdict == nil && problems == nil && len(unread) > 0
+		if waiting {
+			problems = []string{fmt.Sprintf("%d pinned part(s) unread; read them before a verdict; no reading progress", len(unread))}
 		}
 		input = slices.Concat(input, outs)
 		if len(calls) == 0 {
@@ -1083,15 +1131,40 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		}
 
 		exempt := false
-		if n := unreadProblemCount(problems); n > 0 {
-			exempt = prevUnread < 0 || n < prevUnread
-			prevUnread, r.sess.PrevUnread = n, n
+		if overBudget && !r.external {
+			if waiting || sourceOnly > 0 || len(calls) == 0 {
+				exempt = advanced
+				if !exempt && len(outs) > 0 && (r.sess.PendingRead == 0 || r.sess.PendingRead == readRetry) {
+					// Query the inventory as if the queued outputs made it to a
+					// response. The marker is not sent, saved or used for validation.
+					projected, err := r.unread(slices.Concat(input, []any{map[string]any{"role": "assistant"}}))
+					if err != nil {
+						return Verdict{}, err
+					}
+					if deliveredParts(unread, projected) {
+						exempt = true
+						if r.sess.PendingRead == readRetry {
+							r.sess.PendingRead = readSpent
+						} else {
+							r.sess.PendingRead = readQueued
+						}
+					}
+				}
+				// Retain the initial ordinary tool turn of the existing working budget.
+				exempt = exempt || waiting && r.sess.PrevUnread == 0
+			}
+			if waiting || advanced || sourceOnly > 0 && changes {
+				r.sess.PrevUnread = len(unread)
+			}
+		} else if sourceOnly > 0 && changes {
+			exempt = r.sess.PrevUnread == 0 || sourceOnly < r.sess.PrevUnread
+			r.sess.PrevUnread = sourceOnly
 		}
 		switch {
 		case problems != nil && focusExempt:
 			// A focused-check request does not consume the rejected verdict allowance.
 		case problems != nil && exempt:
-			// Progress on unread parts spends neither allowance.
+			// Required-source delivery (or its bounded opportunity) spends neither allowance.
 			r.allowance("unread_progress_exempt", nil)
 		case problems != nil && len(calls) == 0:
 			if r.sess.NoTool >= 1 && !r.sess.Restored {
@@ -1208,6 +1281,13 @@ func (r *run) refreshVerification(ctx context.Context, args map[string]any) (str
 // start HEAD and is recorded clean; changes has a blocking finding, approve none; and an approval has read all pinned source
 // parts. It returns the verdict, or the problems to send back.
 func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, error) {
+	v, problems, _, err := r.validateSubmission(args, input)
+	return v, problems, err
+}
+
+// validateSubmission also reports the unread count when missing source is the only
+// refusal. The allowance decision does not infer validation state from feedback text.
+func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []string, int, error) {
 	verdict, _ := args["verdict"].(string)
 	list, isList := args["findings"].([]any)
 	if (verdict != "approve" && verdict != "changes") || !isList {
@@ -1243,7 +1323,7 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 		if !isList {
 			details = append(details, "findings must be a JSON array of objects but was "+kind("findings"))
 		}
-		return nil, []string{"submit_review needs verdict (approve or changes) and a findings list; " + strings.Join(details, "; ")}, nil
+		return nil, []string{"submit_review needs verdict (approve or changes) and a findings list; " + strings.Join(details, "; ")}, 0, nil
 	}
 	var problems []string
 	var findings []map[string]any
@@ -1283,36 +1363,35 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 	findings = collapseFindings(findings)
 	requirements, reqProblems, err := r.requirements(args, verdict, findings, input)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	problems = append(problems, reqProblems...)
-	if verdict == "changes" && !r.external {
+	if !r.external {
 		unread, err := r.unread(input)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if len(unread) > 0 {
-			problems = append(problems, fmt.Sprintf("%d pinned part(s) unread; read them before a verdict; incomplete delivery is not a candidate defect; use read_file on %s",
-				len(unread), strings.Join(unread[:min(8, len(unread))], ", ")))
-		}
-	}
-	if verdict == "approve" && !r.external {
-		unread, err := r.unread(input)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(unread) > 0 {
-			problems = append(problems, fmt.Sprintf("Read all pinned source evidence before approving: %d unread part(s); use read_file on %s",
-				len(unread), strings.Join(unread[:min(8, len(unread))], ", ")))
+			sourceOnly := 0
+			if len(problems) == 0 {
+				sourceOnly = len(unread)
+			}
+			paths := strings.Join(unread[:min(maxReminderParts, len(unread))], ", ")
+			if verdict == "approve" {
+				problems = append(problems, fmt.Sprintf("Read all pinned source evidence before approving: %d unread part(s); use read_file on %s", len(unread), paths))
+			} else {
+				problems = append(problems, fmt.Sprintf("%d pinned part(s) unread; read them before a verdict; incomplete delivery is not a candidate defect; use read_file on %s", len(unread), paths))
+			}
+			return nil, problems, sourceOnly, nil
 		}
 	}
 	if problems != nil {
-		return nil, problems, nil
+		return nil, problems, 0, nil
 	}
 	if verdict == "changes" && !r.external {
 		state, tree, err := r.focusState("")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		for _, q := range evidenceOnlyGround(state, requirements, findings) {
 			if !slices.ContainsFunc(r.sess.FocusRequested, func(f FocusRequest) bool { return f.Tree == tree && identity(f.Requirement) == identity(q.Requirement) }) {
@@ -1321,7 +1400,7 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 			}
 		}
 		if len(problems) > 0 {
-			return nil, problems, nil
+			return nil, problems, 0, nil
 		}
 	}
 	for _, q := range requirements {
@@ -1330,7 +1409,7 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 		}
 	}
 	findings, dropped := cutFindings(findings)
-	return &Verdict{Verdict: verdict, Findings: findings, Dropped: dropped, Requirements: requirements}, nil, nil
+	return &Verdict{Verdict: verdict, Findings: findings, Dropped: dropped, Requirements: requirements}, nil, 0, nil
 }
 
 // collapseFindings keeps the first of each group of findings with the same path, line, severity
@@ -1951,18 +2030,6 @@ func reviewInteger(v any) (int64, bool) {
 		return 0, !strings.ContainsAny(n.String(), ".eE")
 	}
 	return 0, false
-}
-
-// unreadProblemCount is the unread count named by the unread-parts problem of a changes
-// verdict, or 0 when problems carry none.
-func unreadProblemCount(problems []string) int {
-	for _, p := range problems {
-		var n int
-		if _, err := fmt.Sscanf(p, "%d pinned part(s) unread; read them before a verdict;", &n); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 0
 }
 
 // Validate checks a submit_review call of the native reviewer's conversation input as the
