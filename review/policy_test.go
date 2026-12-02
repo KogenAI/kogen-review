@@ -167,6 +167,9 @@ func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
 	if strings.Count(text, SharedTestSupportRule) != 1 {
 		t.Fatal("reviewer must carry the shared test support rule once")
 	}
+	if strings.Count(text, ProbeInputsRule) != 1 {
+		t.Fatal("reviewer must carry the probe inputs rule once")
+	}
 	if strings.Count(text, StaleRedundantRule) != 1 {
 		t.Fatal("reviewer must carry the stale and redundant rule once")
 	}
@@ -176,6 +179,7 @@ func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
 	text = strings.Replace(text, "\n"+StaleRedundantRule+"\n", "\n", 1)
 	text = strings.Replace(text, "\n"+LimitRaises+"\n", "", 1)
 	text = strings.Replace(text, "\n"+SharedTestSupportRule+"\n", "\n", 1)
+	text = strings.Replace(text, "\n"+ProbeInputsRule+"\n", "\n", 1)
 	text = strings.Replace(text, "\n"+RefreshRule+"\n", "\n", 1)
 	if strings.Contains(text, reviewerOldSentence) || strings.Count(text, reviewerBatchParagraph) != 1 {
 		t.Fatal("reviewer must replace exactly the old batching sentence")
@@ -217,8 +221,24 @@ func TestRequirementsRuleNamesWhatAnAcceptanceRefContains(t *testing.T) {
 func TestExternalReviewTaskCarriesTheRequirementsRule(t *testing.T) {
 	const final = "Finish with the structured verdict: verdict approve or changes, findings {path, line, severity blocking|note, message} and requirements {requirement, evidence test|acceptance|probe|none, ref, met}. A changes verdict needs a blocking finding; an approve verdict has none."
 	for name, task := range map[string]string{"reviewTask": reviewTask, "reviewPartsTask": reviewPartsTask} {
-		if strings.Count(task, RequirementsRule) != 1 || !strings.Contains(task, LimitRaises+"\n"+RequirementsRule+"\n"+SharedTestSupportRule+"\n"+unsupportedClaimsRule+"\n"+final) {
+		if strings.Count(task, RequirementsRule) != 1 || !strings.Contains(task, LimitRaises+"\n"+RequirementsRule+"\n"+SharedTestSupportRule+"\n"+ProbeInputsRule+"\n"+unsupportedClaimsRule+"\n"+final) {
 			t.Errorf("%s does not carry the requirements rule after the limit rule and the new final sentence", name)
+		}
+	}
+}
+
+// TestProbeInputsRuleKeepsProbesOutsideTheCandidateTree pins the probe-inputs rule: temporary
+// probe inputs stay outside the candidate tree, a needed tracked test change is a real repair
+// Kogen reverifies, and each review text carries the rule once.
+func TestProbeInputsRuleKeepsProbesOutsideTheCandidateTree(t *testing.T) {
+	for _, want := range []string{"outside the candidate tree", "reverify"} {
+		if !strings.Contains(ProbeInputsRule, want) {
+			t.Errorf("ProbeInputsRule lacks %q", want)
+		}
+	}
+	for name, text := range map[string]string{"instructions": ReviewerInstructions(), "reviewTask": reviewTask, "reviewPartsTask": reviewPartsTask} {
+		if strings.Count(text, ProbeInputsRule) != 1 {
+			t.Errorf("%s carries the probe inputs rule %d times, want 1", name, strings.Count(text, ProbeInputsRule))
 		}
 	}
 }

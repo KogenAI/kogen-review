@@ -35,6 +35,12 @@ const SharedTestSupportRule = "Shared test support: when the review source has a
 // instructions and the external review task both carry it.
 const StaleRedundantRule = "Stale and redundant changes: start from the approved behavior and the candidate diff and identify each test, check, condition, fallback or old path that the change added, rewired or made obsolete; read only the closest relevant caller, test, check definition or contract when the diff does not settle it. For apparent duplicate tests or checks, compare condition, input, observable assertion and the failure each can catch: a similar-looking test that catches a distinct failure is useful coverage. For stale cases and obsolete code, trace the old path against the new contract and the remaining supported callers. Fix a concrete in-scope problem by updating the stale assertion, keeping one meaningful assertion for the same failure, or removing the unnecessary logic and its in-scope references; point to the relevant lines and explain the contradiction, repeated effect, false pass or unnecessary unrequired path; run only the focused proof the repair needs and leave the existing final verification to Kogen on the repaired tree. A substantive defect that cannot be repaired under the approved scope or protected-file rules uses the existing blocking finding. A harmless preference, unrelated pre-existing duplication or an uncertain hunch neither blocks nor expands the patch. Keep negative and error-path coverage, security checks, supported platform, provider and compatibility behavior, and separate producer/consumer or layer contracts that catch different failures, together with the configured project gates and protected acceptance files."
 
+// ProbeInputsRule is the review rule on temporary probe inputs: they stay outside the candidate
+// tree, a needed tracked test change is a real repair Kogen reverifies, and evidence is cited only
+// from the tree submitted; the native reviewer's instructions and the external review task both
+// carry it.
+const ProbeInputsRule = "Probe inputs: temporary probe inputs (an added assertion, a scratch test, a fixture, a modified copy of a tracked file) stay outside the candidate tree, in a scratch directory outside the checkout or a tool overlay. A needed tracked test change is a real repair that Kogen reverifies: keep the change and let Kogen reverify the changed tree rather than restoring the file. Cite evidence only from the tree you submit; evidence captured while a tracked file was temporarily changed and then restored cannot support an approval."
+
 // RefreshRule is the review rule on the one fresh verification a reviewer may request after its
 // own in-scope repairs; only the native reviewer's instructions carry it (the external reviewer
 // has no submit_review tool).
@@ -60,7 +66,7 @@ func promptFile(name string) string {
 // ReviewerInstructions are the native reviewer's instructions, byte for byte what the model
 // receives: the reviewer prompt and the limit-raise rule.
 func ReviewerInstructions() string {
-	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
+	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + SharedTestSupportRule + "\n" + ProbeInputsRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
 }
 
 // ReviewerToolDefinitions returns the model-facing definition of each named tool, in order: the
