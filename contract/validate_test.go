@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-review/review"
@@ -32,6 +33,7 @@ func decodeArgs(t *testing.T, text string) map[string]any {
 // TestReviewValidateAcceptanceSet).
 func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 	t.Parallel()
+	const needBoundary = "Findings alone do not stop native Review. Repair supported defects within the approved Intent using the review tools. If repair cannot proceed, supply the concrete reason in cannot_repair and include it in a blocking path/line finding."
 	const need = "submit_review needs verdict (approve or changes) and a findings list; "
 	for i, tc := range []struct {
 		args     string
@@ -40,7 +42,7 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 	}{
 		{`{"verdict":"approve","findings":[]}`, true, ""},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"note","message":"PRIVATE_REVIEW_MARKER"}]}`, true, ""},
-		{`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER"}]}`, true, ""},
+		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER: app.txt is protected"}]}`, true, ""},
 		{`{"verdict":"approve","findings":"[]"}`, false, need + "findings must be a JSON array of objects but was a string"},
 		{`{"verdict":"approve"}`, false, need + "findings must be a JSON array of objects but was missing"},
 		{`{"verdict":"approve","findings":null}`, false, need + "findings must be a JSON array of objects but was null"},
@@ -53,6 +55,9 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 		{`{"verdict":["PRIVATE_REVIEW_MARKER"],"findings":[]}`, false, need + "verdict must be approve or changes but was an array"},
 		{`{"verdict":"PRIVATE_REVIEW_MARKER","findings":[]}`, false, need + "verdict must be approve or changes but was a string with an unsupported value"},
 		{`{}`, false, need + "verdict must be approve or changes but was missing; findings must be a JSON array of objects but was missing"},
+		{`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needBoundary},
+		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needBoundary},
+		{`{"verdict":"approve","cannot_repair":"app.txt is protected","findings":[]}`, false, "cannot_repair belongs only on a changes verdict"},
 		{`{"verdict":"changes","findings":[]}`, false, "a changes verdict needs at least one blocking finding"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "an approve verdict cannot have blocking findings"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1.5,"severity":"note","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "each finding needs path (string), line (integer), severity (blocking or note) and message"},
@@ -137,13 +142,13 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		return `{"requirement":"R1","evidence":"` + evidence + `","ref":"` + ref + `","met":` + met + `}`
 	}
 	blocking := func(message string) string {
-		return `{"path":"app.txt","line":1,"severity":"blocking","message":"` + message + `"}`
+		return `{"path":"app.txt","line":1,"severity":"blocking","message":"` + message + `; app.txt is protected"}`
 	}
 	note := `{"path":"app.txt","line":1,"severity":"note","message":"about R1"}`
 	const needBlocking = "a changes verdict needs at least one blocking finding; "
 	approve := func(req string) string { return `{"verdict":"approve","findings":[],"requirements":` + req + `}` }
 	changes := func(finding, req string) string {
-		return `{"verdict":"changes","findings":[` + finding + `],"requirements":` + req + `}`
+		return `{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[` + finding + `],"requirements":` + req + `}`
 	}
 	probeCall := map[string]any{"type": "function_call", "name": "shell", "call_id": "c1", "arguments": `{"command":"sh probe.sh"}`}
 	const namesNothing = `requirement "R1" cites probe "sh probe.sh", which names no file or directory of the current tree: a probe is evidence only when it exercises the candidate; run a focused probe of the requirement with shell on the current tree and cite its exact command`
@@ -171,7 +176,7 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		{approve(`[` + entry("probe", "sh probe.sh", "true") + `]`), []any{probeCall}, namesNothing, 0},
 		{approve(`[` + entry("acceptance", "a", "true") + `]`), nil, notRun, 0},
 		{approve(`[` + entry("test", "t", "true") + `]`), nil, "", 1},
-		{changes(blocking("R1 is missing"), `[`+entry("none", "", "false")+`]`), nil, `requirement "R1" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit the same changes verdict with a blocking finding that states the concrete reason it cannot run`, 0},
+		{changes(blocking("R1 is missing"), `[`+entry("none", "", "false")+`]`), nil, `requirement "R1" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit changes with cannot_repair and a blocking finding that states the concrete reason it cannot run`, 0},
 		{changes(blocking("R1 is missing"), `[`+entry("probe", "sh probe.sh", "false")+`]`), nil, "", 1},
 		{changes(blocking("it is missing"), `[`+entry("probe", "sh probe.sh", "false")+`]`), nil, unquoted, 0},
 		{changes(note, `[`+entry("probe", "sh probe.sh", "false")+`]`), nil, needBlocking + unquoted, 0},
@@ -270,7 +275,7 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 
 	// An unmet entry of a changes verdict is not judged against the evidence.
 	in, h := newReview(t)
-	verdict, problems, err := review.Validate(in, h, decodeArgs(t, `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 could not be verified"}],"requirements":[{"requirement":"R1","evidence":"acceptance","ref":"S","met":false}]}`), nil)
+	verdict, problems, err := review.Validate(in, h, decodeArgs(t, `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 could not be verified: required service is unavailable"}],"cannot_repair":"required service is unavailable","requirements":[{"requirement":"R1","evidence":"acceptance","ref":"S","met":false}]}`), nil)
 	if err != nil || verdict == nil || problems != nil {
 		t.Errorf("validate-evidence: a changes verdict was judged against the evidence: %v %v", problems, err)
 	}
@@ -357,13 +362,13 @@ func TestValidateIdentifiesRequirementsByNormalizedText(t *testing.T) {
 		return `{"requirement":"` + text + `","evidence":"` + evidence + `","ref":"` + ref + `","met":` + met + `}`
 	}
 	blocking := func(message string) string {
-		return `{"path":"app.txt","line":1,"severity":"blocking","message":"` + message + `"}`
+		return `{"path":"app.txt","line":1,"severity":"blocking","message":"` + message + `; app.txt is protected"}`
 	}
 	approve := func(reqs ...string) string {
 		return `{"verdict":"approve","findings":[],"requirements":[` + strings.Join(reqs, ",") + `]}`
 	}
 	changes := func(message string, reqs ...string) string {
-		return `{"verdict":"changes","findings":[` + blocking(message) + `],"requirements":[` + strings.Join(reqs, ",") + `]}`
+		return `{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[` + blocking(message) + `],"requirements":[` + strings.Join(reqs, ",") + `]}`
 	}
 	for _, tc := range []struct {
 		name    string
@@ -412,6 +417,10 @@ func TestValidateIdentifiesRequirementsByNormalizedText(t *testing.T) {
 func TestValidateCollapsesDuplicateFindings(t *testing.T) {
 	t.Parallel()
 	finding := func(path string, line int, severity, message string) string {
+		if severity == "blocking" {
+			trimmed := strings.TrimRightFunc(message, unicode.IsSpace)
+			message = trimmed + "; app.txt is protected" + message[len(trimmed):]
+		}
 		b, _ := json.Marshal(map[string]any{"path": path, "line": line, "severity": severity, "message": message})
 		return string(b)
 	}
@@ -451,6 +460,9 @@ func TestValidateCollapsesDuplicateFindings(t *testing.T) {
 			t.Parallel()
 			in, h := newReview(t)
 			args := decodeArgs(t, `{"verdict":"`+tc.verdict+`","findings":[`+tc.findings+`]}`)
+			if tc.verdict == "changes" {
+				args["cannot_repair"] = "app.txt is protected"
+			}
 			verdict, problems, err := review.Validate(in, h, args, nil)
 			if err != nil || verdict == nil {
 				t.Fatalf("validate-findings %s: not accepted: %v %v", tc.name, problems, err)
@@ -469,25 +481,25 @@ func TestValidateCollapsesDuplicateFindings(t *testing.T) {
 				// 50 kept, the first fifty submitted, in order.
 				eq(t, "validate-findings count "+tc.name, len(verdict.Findings), 50)
 				for i, f := range verdict.Findings {
-					eq(t, "validate-findings message "+tc.name, fmt.Sprint(f["message"]), fmt.Sprintf("finding %d", i+1))
+					eq(t, "validate-findings message "+tc.name, strings.TrimSuffix(fmt.Sprint(f["message"]), "; app.txt is protected"), fmt.Sprintf("finding %d", i+1))
 				}
 				return
 			}
 			eq(t, "validate-findings count "+tc.name, len(verdict.Findings), len(tc.lines))
 			for i, f := range verdict.Findings {
 				eq(t, "validate-findings line "+tc.name, fmt.Sprint(f["line"]), fmt.Sprint(tc.lines[i]))
-				eq(t, "validate-findings message "+tc.name, strings.TrimSpace(fmt.Sprint(f["message"])), tc.messages[i])
+				eq(t, "validate-findings message "+tc.name, strings.TrimSuffix(strings.TrimSpace(fmt.Sprint(f["message"])), "; app.txt is protected"), tc.messages[i])
 				eq(t, "validate-findings path "+tc.name, fmt.Sprint(f["path"]), "app.txt")
 			}
 		})
 	}
 	// The first copy is kept as submitted: its message is not trimmed.
 	in, h := newReview(t)
-	verdict, _, err := review.Validate(in, h, decodeArgs(t, `{"verdict":"changes","findings":[`+finding("app.txt", 1, "blocking", " m ")+`,`+finding("app.txt", 1, "blocking", "m")+`]}`), nil)
+	verdict, _, err := review.Validate(in, h, decodeArgs(t, `{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[`+finding("app.txt", 1, "blocking", " m ")+`,`+finding("app.txt", 1, "blocking", "m")+`]}`), nil)
 	if err != nil || verdict == nil {
 		t.Fatal("validate-findings first copy: not accepted")
 	}
-	eq(t, "validate-findings first copy message", fmt.Sprint(verdict.Findings[0]["message"]), " m ")
+	eq(t, "validate-findings first copy message", fmt.Sprint(verdict.Findings[0]["message"]), " m; app.txt is protected ")
 }
 
 // TestValidateRefusalNamesTheOneChangedFileItMatches pins the hint of a refused finding path

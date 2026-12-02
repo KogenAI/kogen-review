@@ -1,0 +1,12 @@
+{
+  "None": false,
+  "Path": ".kogen/models/review-fix-in-scope-before-stopping/model.qnt",
+  "Invariants": [
+    "Exact",
+    "Reason",
+    "RepairOpen"
+  ],
+  "Seed": "19",
+  "Samples": "100",
+  "Steps": "20"
+}

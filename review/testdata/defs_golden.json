@@ -1,9 +1,13 @@
 {
   "submit_review": {
-    "description": "Submit the review: verdict approve or changes, with findings and the evidence for each requirement.",
+    "description": "Submit the review with findings and requirement evidence. For changes, state why repair cannot proceed in cannot_repair and in a blocking path/line finding.",
     "name": "submit_review",
     "parameters": {
       "properties": {
+        "cannot_repair": {
+          "description": "Concrete boundary preventing scoped repair; required for changes and included in a blocking finding.",
+          "type": "string"
+        },
         "findings": {
           "items": {
             "properties": {

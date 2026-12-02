@@ -1,6 +1,6 @@
 # kogen-review
 
-Kogen's independent review and repair: after a Build's candidate passes verification, a reviewer that never sees the builder's conversation reads the approved Intent and the candidate's source, repairs supported defects and submits a verdict. Only an approval of the exact verified tree can be committed; a blocking finding ends the Build.
+Kogen's independent review and repair: after a Build's candidate passes verification, a reviewer that never sees the builder's conversation reads the approved Intent and the candidate's source, repairs supported defects and submits a verdict. Only an approval of the exact verified tree can be committed. In native Review, the working-request target is not a verdict deadline: diagnosis, edits and focused checks continue while they make progress. A blocking submission must name why scoped repair cannot proceed; findings alone go back to the same reviewer for repair.
 
 It is a component of [Kogen](https://github.com/KogenAI/kogen), which pins an exact version of it and assembles the `kogen` program. kogen-build runs every review through it. It owns the reviewer's model-facing policy (its instructions and the `submit_review` tool) and depends on no other component's workflow.
 

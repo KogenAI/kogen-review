@@ -134,7 +134,7 @@ func (r *run) allowance(why string, problems []string) {
 // records the reason with both counters, keeps the review's Invalid for its Result and returns
 // candidate/review_invalid. forced: the route was told to call submit_review and did not, which
 // the hand-off names.
-func (r *run) invalidStop(problems []string, reason string, forced bool) error {
+func (r *run) invalidStop(problems []string, reason string, forced bool) *sys.Error {
 	event := map[string]any{
 		"event": "review", "review": r.in.Number, "verdict": "invalid", "problems": problems, "reason": reason,
 		"rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,

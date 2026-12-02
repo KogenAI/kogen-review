@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -32,13 +33,14 @@ func TestWorkingTargetAllowsPendingReadDelivery(t *testing.T) {
 	eq(t, "requests", len(h.requests), 14)
 	eq(t, "boundary tool", h.requests[11].ForceTool, "")
 	eq(t, "read tool", h.requests[12].ForceTool, "read_file")
-	eq(t, "verdict tool", h.requests[13].ForceTool, "submit_review")
-	for i, action := range []string{"call read_file on a", "Call submit_review"} {
-		input := h.requests[12+i].Input
-		last := input[len(input)-1].(map[string]any)
-		if !strings.Contains(last["content"].(string), action) {
-			t.Fatalf("post-target prompt: %v, want %s", last, action)
-		}
+	eq(t, "ordinary tool choice after delivery", h.requests[13].ForceTool, "")
+	input := h.requests[12].Input
+	last := input[len(input)-1].(map[string]any)
+	if !strings.Contains(last["content"].(string), "call read_file on a") {
+		t.Fatalf("stalled-read prompt: %v", last)
+	}
+	if strings.Contains(fmt.Sprint(h.requests[13].Input), "Call submit_review.") {
+		t.Fatal("working target still instructs a verdict after source delivery")
 	}
 	// Both answers are real model turns, not a verdict accepted before delivery.
 	eq(t, "unused answers", len(h.answers), 0)
@@ -55,12 +57,20 @@ func TestWorkingTargetBoundsIrrelevantReads(t *testing.T) {
 		}})
 	}
 	res, err := (review.Independent{}).Review(context.Background(), in, h)
-	wantError(t, "stall", err, "candidate", "review_invalid")
+	stop := wantError(t, "stall", err, "candidate", "review_invalid")
 	if res.Invalid == nil {
 		t.Fatal("missing invalid-review record")
 	}
 	eq(t, "reason", res.Invalid.Reason, "rejected_verdict_exhausted")
 	eq(t, "requests", len(h.requests), 15)
+	deepEq(t, "stop diagnosis", stop.Lines, res.Invalid.Problems)
+	saved, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fmt.Sprint(saved.Input), stop.Lines[0]) {
+		t.Fatal("checkpoint lost the reason required delivery stalled")
+	}
 }
 
 type budgetResetEnv struct {
@@ -97,7 +107,7 @@ func TestWorkingTargetResetRecomputesPendingReadGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "verdict", res.Record.Verdict, "approve")
-	eq(t, "refused pending read guidance", h.forces[13], "submit_review")
+	eq(t, "pending delivery leaves tool choice open", h.forces[13], "")
 	eq(t, "reset retry guidance", h.forces[14], "read_file")
 	last := h.inputs[14][len(h.inputs[14])-1].(map[string]any)
 	if !strings.Contains(last["content"].(string), "call read_file on a") {
@@ -144,7 +154,8 @@ func TestWorkingTargetFinalPrefillArrivesOnProse(t *testing.T) {
 	}
 	eq(t, "verdict", res.Record.Verdict, "approve")
 	eq(t, "judged tree", res.Record.Tree, in.Evidence.Pass.Tree)
-	eq(t, "final guidance", h.requests[14].ForceTool, "submit_review")
+	eq(t, "prose reminder", h.requests[13].ForceTool, "read_file")
+	eq(t, "final delivery leaves tool choice open", h.requests[14].ForceTool, "")
 }
 
 type prefillBudgetEnv struct{ *readsEnv }
@@ -208,6 +219,6 @@ func TestWorkingTargetBoundsLostPendingReadsAcrossResume(t *testing.T) {
 	eq(t, "resets", len(eventsNamed(t, base, "review_window_reset")), 2)
 	eq(t, "unused answers", len(h.answers), 0)
 	deepEq(t, "read guidance restored after lost batches", h.forces[14:], []string{
-		"submit_review", "read_file", "read_file", "submit_review", "read_file",
+		"", "read_file", "", "", "read_file",
 	})
 }

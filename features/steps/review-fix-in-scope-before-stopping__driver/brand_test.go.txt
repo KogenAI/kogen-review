@@ -1,0 +1,238 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	gitpkg "github.com/KogenAI/kogen-coordinator/git"
+	"github.com/KogenAI/kogen-loop/provider"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-loop/tools"
+	"github.com/KogenAI/kogen-review/review"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+const brandPath = "identity.html"
+const badPage = `<main>Brand Identity</main><aside style="float:right"><a href="#logos">Logos</a></aside><nav>1 2</nav>`
+const goodPage = `<main id="logos">Brand Identity <a href="#logos">Logos</a></main><nav>1 2 3</nav>`
+const checkPage = `grep -Fq '<main id="logos">Brand Identity <a href="#logos">Logos</a></main>' identity.html && grep -Fq '<nav>1 2 3</nav>' identity.html`
+const diagnosis = "cat identity.html"
+const complaint = "The Logos link floats outside the content and pagination omits page 3."
+const scopeReason = "Page 3 is absent from catalog.txt; the approved Intent permits presentation edits only, not catalog changes."
+const protectReason = "The required link correction is in identity.html, which is in the approved protected baseline."
+
+func brandArgs(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+type brandEnv struct {
+	*fakeEnv
+	in       review.Input
+	mode     string
+	count    int
+	verified string
+	proposed bool
+	checked  bool
+	resumed  bool
+}
+
+func (h *brandEnv) tree() string {
+	t, err := h.in.Candidate.Repo.Tree(h.in.Candidate.Start, nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return t
+}
+func (h *brandEnv) Verify(ctx context.Context) (verify.Pass, error) {
+	tree := h.tree()
+	cmd := exec.CommandContext(ctx, "sh", "-c", checkPage)
+	cmd.Dir = h.in.Candidate.Root
+	green := cmd.Run() == nil
+	if h.mode != "repair" {
+		green = tree == h.in.Evidence.Pass.Tree
+	}
+	h.verified = tree
+	return verify.Pass{N: 2, Green: green, Clean: green, Tree: tree}, nil
+}
+func (h *brandEnv) Request(ctx context.Context, r review.Request) (*provider.Response, []any, error) {
+	h.count++
+	n := h.count
+	name := "read_file"
+	args := map[string]any{}
+	blocker := func(message string) {
+		name = "submit_review"
+		args = map[string]any{"verdict": "changes", "findings": []map[string]any{{"path": brandPath, "line": 1, "severity": "blocking", "message": message}}}
+	}
+	switch {
+	case n <= 12:
+		args["path"] = fmt.Sprintf("sections/%02d.txt", n)
+	case n == 13:
+		name = "shell"
+		args["command"] = diagnosis
+	case h.mode == "stall" && n < 23:
+		name = "shell"
+		args["command"] = diagnosis
+	case h.mode == "provider" && n == 14:
+		return nil, nil, fmt.Errorf("provider unavailable during Brand Identity diagnosis")
+	case n == 14:
+		if !strings.Contains(lastOutput(r), "Brand Identity") {
+			return nil, nil, fmt.Errorf("diagnostic did not return candidate page: %s", lastOutput(r))
+		}
+		h.proposed = true
+		blocker(complaint)
+		if h.mode == "scope" {
+			blocker(scopeReason)
+			args["cannot_repair"] = scopeReason
+		}
+		if h.mode == "protected" {
+			blocker(protectReason)
+			args["cannot_repair"] = protectReason
+		}
+	case h.mode == "protected" && n <= 16:
+		blocker(protectReason)
+		args["cannot_repair"] = protectReason
+	case h.mode == "scope" && n <= 16:
+		blocker(scopeReason)
+		args["cannot_repair"] = scopeReason
+	case h.mode == "repair" && n == 15:
+		name = "write_file"
+		args["path"] = brandPath
+		args["content"] = goodPage
+	case h.mode == "repair" && n == 16:
+		name = "shell"
+		args["command"] = checkPage
+	case h.mode == "repair" && n == 17:
+		h.checked = strings.Contains(lastOutput(r), "exit status: 0")
+		name = "submit_review"
+		args = map[string]any{"verdict": "approve", "findings": []any{}, "requirements": []any{map[string]any{"requirement": h.in.Intent.Text, "evidence": "probe", "ref": checkPage, "met": true}}}
+	default:
+		return nil, nil, fmt.Errorf("fixture has no further reviewer decision")
+	}
+	if !strings.Contains(brandArgs(r.Input), h.in.Intent.Text) {
+		return nil, nil, fmt.Errorf("approved Intent lost")
+	}
+	if r.ForceTool != "" && r.ForceTool != name {
+		return nil, nil, fmt.Errorf("request %d requires %s instead of %s", n, r.ForceTool, name)
+	}
+	available := false
+	for _, d := range r.Tools {
+		m, _ := d.(map[string]any)
+		if m["name"] == name {
+			available = true
+		}
+	}
+	if !available {
+		return nil, nil, fmt.Errorf("request %d lacks %s", n, name)
+	}
+	return answer(call(fmt.Sprintf("brand-%d", n), name, brandArgs(args))), r.Input, nil
+}
+
+func TestBrandRepairJourney(t *testing.T) {
+	all := map[string]any{}
+	for _, mode := range []string{"repair", "scope", "protected", "stall", "provider"} {
+		in, base := newReview(t)
+		root := in.Candidate.Root
+		in.Intent.Text = "Keep Brand Identity links in their content and paginate all three pages from the catalog without inventing absent entries. Edit presentation only."
+		page := badPage
+		if mode == "scope" {
+			page = strings.Replace(goodPage, "1 2 3", "1 2", 1)
+		}
+		writeFile(t, filepath.Join(root, brandPath), page)
+		catalog := "1 2 3"
+		if mode == "scope" {
+			catalog = "1 2"
+		}
+		writeFile(t, filepath.Join(root, "catalog.txt"), catalog)
+		for n := 1; n <= 12; n++ {
+			writeFile(t, filepath.Join(root, fmt.Sprintf("sections/%02d.txt", n)), fmt.Sprintf("Brand Identity section %d\n", n))
+		}
+		if mode == "protected" {
+			in.Candidate.Protected = []string{brandPath}
+			in.Tools.Native = func(names []string) *tools.Tools {
+				return &tools.Tools{Root: root, Enabled: names, Protected: in.Candidate.Protected}
+			}
+		}
+		git(t, root, nil, "config", "user.name", "Fixture")
+		git(t, root, nil, "config", "user.email", "fixture@example.invalid")
+		h := &brandEnv{fakeEnv: base, in: in, mode: mode}
+		initial := h.tree()
+		writeFile(t, filepath.Join(root, brandPath), goodPage)
+		expected := h.tree()
+		writeFile(t, filepath.Join(root, brandPath), page)
+		in.Candidate.Tree = initial
+		in.Evidence.Pass.Tree = initial
+		h.in = in
+		smoke := exec.Command("sh", "-c", "test -s identity.html && test -s catalog.txt")
+		smoke.Dir = root
+		if err := smoke.Run(); err != nil {
+			t.Fatal(err)
+		}
+		res, err := (review.Independent{}).Review(context.Background(), in, h)
+		before := git(t, root, nil, "rev-parse", "HEAD")
+		landed := ""
+		parent := ""
+		lines := []string{}
+		checkpoint := ""
+		savedReason := ""
+		reason := ""
+		if e, ok := sys.AsError(err); ok && e != nil {
+			lines = e.Lines
+			reason = e.Reason
+		}
+		if len(h.saves) > 0 {
+			s, e := review.DecodeSession(h.saves[len(h.saves)-1].Session)
+			if e != nil {
+				t.Fatal(e)
+			}
+			checkpoint = s.Tree
+			if s.Verdict != nil && len(s.Verdict.Findings) > 0 {
+				savedReason, _ = s.Verdict.Findings[0]["message"].(string)
+			}
+		}
+		if err == nil && res.Record.Verdict == "approve" && res.Pass.Green && res.Pass.Tree == res.Record.Tree {
+			_, err = in.Candidate.Repo.Commit(sys.NewWith(os.Environ(), root), gitpkg.CommitSpec{Tree: res.Pass.Tree, Start: in.Candidate.Start, Slug: in.Intent.Slug, Title: "Complete Brand Identity", MessageFile: filepath.Join(in.Run.Dir, "commit-message.txt")})
+			if err == nil {
+				landed = git(t, root, nil, "rev-parse", "HEAD^{tree}")
+				parent = git(t, root, nil, "rev-parse", "HEAD^")
+			}
+		}
+		retained := h.tree()
+		after := git(t, root, nil, "rev-parse", "HEAD")
+		problem := ""
+		if err != nil {
+			problem = err.Error()
+		}
+		if reason == "review_blocked" && mode != "repair" {
+			in.Checkpoint = &h.saves[len(h.saves)-1]
+			count := h.count
+			_, resumedErr := (review.Independent{}).Resume(context.Background(), in, h)
+			re, ok := sys.AsError(resumedErr)
+			h.resumed = ok && re.Reason == reason && h.count > count && h.tree() == initial
+		}
+		var problems []string
+		if res.Invalid != nil {
+			problems = res.Invalid.Problems
+		}
+		if (mode == "stall" || mode == "provider") && err != nil && len(h.saves) > 0 {
+			in.Checkpoint = &h.saves[len(h.saves)-1]
+			h.mode = "repair"
+			h.count = 14
+			rr, e := (review.Independent{}).Resume(context.Background(), in, h)
+			h.resumed = e == nil && rr.Record.Verdict == "approve" && rr.Pass.Green && rr.Pass.Tree == expected
+		}
+		all[mode] = map[string]any{"problems": problems, "expected": expected, "error": problem, "reason": reason, "lines": lines, "start": in.Candidate.Start, "before": before, "after": after, "initial": initial, "retained": retained, "proposed": h.proposed, "checked": h.checked, "verified": h.verified, "verdict": res.Record.Verdict, "judged": res.Record.Tree, "green": res.Pass.Green, "pass": res.Pass.Tree, "landed": landed, "parent": parent, "checkpoint": checkpoint, "savedReason": savedReason, "resumed": h.resumed}
+	}
+	if err := os.WriteFile(os.Getenv("BRAND_RESULT"), []byte(brandArgs(all)), 0600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -152,11 +152,11 @@ func mustJSON(t *testing.T, v any) []byte {
 const reviewerOldSentence = "Read other files only to fill a context gap, and batch independent lookups."
 const reviewerBatchParagraph = "Read other files only to fill a context gap. Every request re-sends the whole conversation, so work in a few wide rounds, not one call per turn: issue all pinned-part reads and needed context lookups together in your first tool round; never re-read text already supplied inline or read earlier; then make related repairs together and run your focused probes (each requirement without evidence, stated limits, empty or zero values, error paths) in one combined shell command where possible. Code whose requirements all have evidence usually needs only three rounds: reads, one probe round, then submit_review. Add a round only when a result raises a new concern or a repair needs checking; after a repair, run the configured fixer and the focused tests together in one command. Never spend a round on a lone lookup or on re-confirming a result you already have."
 
-// TestReviewerBatchPromptBytesAndUnchangedSchema pins the batching paragraph and the reviewer's
+// TestReviewerBatchPromptBytesAndToolSchema pins the batching paragraph and the reviewer's
 // bytes. In kogen-executor it also hashed the source of agent/defs.go to keep the review schema
 // unchanged; that file no longer holds the reviewer's schema, so the schema is pinned by its
 // recorded definition instead (testdata/defs_golden.json, compared as exact bytes here).
-func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
+func TestReviewerBatchPromptBytesAndToolSchema(t *testing.T) {
 	text := ReviewerInstructions()
 	if strings.Count(text, LimitRaises) != 1 {
 		t.Fatal("reviewer must carry the limit rule once")
@@ -184,7 +184,7 @@ func TestReviewerBatchPromptBytesAndUnchangedSchema(t *testing.T) {
 	if strings.Contains(text, reviewerOldSentence) || strings.Count(text, reviewerBatchParagraph) != 1 {
 		t.Fatal("reviewer must replace exactly the old batching sentence")
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != "94814bf42f84e70ed03cb6a447b8f8e56711d55841812b0b53221e57c30d2d95" {
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != "850495c7bd68a61671cb84cccaa2463791ae9357a4fae93cb55feb5a99a2ade0" {
 		t.Fatalf("reviewer hash = %s", got)
 	}
 	data, err := os.ReadFile("testdata/defs_golden.json")

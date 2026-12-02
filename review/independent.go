@@ -61,8 +61,9 @@ var ToolNames = []string{"read_file", "view_image", "list_files", "search_text",
 
 // Verdict is a valid submission of submit_review.
 type Verdict struct {
-	Verdict  string           `json:"verdict"`
-	Findings []map[string]any `json:"findings"`
+	Verdict      string           `json:"verdict"`
+	CannotRepair string           `json:"cannot_repair,omitempty"`
+	Findings     []map[string]any `json:"findings"`
 	// Dropped counts the findings the per-severity cut (maxFindings) dropped; nil when it
 	// dropped none.
 	Dropped *Dropped `json:"dropped,omitempty"`
@@ -175,13 +176,10 @@ type Session struct {
 	// tree right after the call: what a probe a requirement cites is judged by.
 	ProbeRuns      []ProbeRun     `json:"probe_runs,omitempty"`
 	FocusRequested []FocusRequest `json:"focus_requested,omitempty"`
-	// FocusGranted are the focused-check rooms an explicit reopen of an exhausted evidence-only
-	// stop granted, keyed by tree and requirement identity like FocusRequested: a room recorded
-	// for a tree and requirement is never granted again. FocusOpen marks the one open request the
-	// latest grant allows before the working budget restricts requests again; it is cleared once
-	// that request has been answered.
-	FocusGranted []FocusRequest `json:"focus_granted,omitempty"`
-	FocusOpen    bool           `json:"focus_open,omitempty"`
+	// ToolEvidence survives resets and resume, so repeating a tool result on the
+	// same tree is not new diagnosis. ToolProgress describes the last answered turn.
+	ToolEvidence map[string]bool `json:"tool_evidence,omitempty"`
+	ToolProgress bool            `json:"tool_progress,omitempty"`
 	// Listed are the requirement texts of the submissions of this review that were accepted (a
 	// refused submission lists nothing), one text per identity (the text without leading and
 	// trailing whitespace, each run of whitespace as one space, letter case ignored) in its first
@@ -418,7 +416,7 @@ func (r *run) loop(ctx context.Context, pending *Verdict, tree string) (Result, 
 			}
 			verdict, err := r.converse(ctx)
 			if err != nil {
-				return Result{Invalid: r.invalid}, err
+				return Result{Invalid: r.invalid, Environment: r.environment()}, err
 			}
 			if tree, err = candidateTree(r.in.Candidate); err != nil {
 				return Result{}, err
@@ -447,29 +445,6 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		}
 		return Result{Record: record, Repairs: r.sess.RepairRounds}, err
 	}
-	// An explicit native reopen of the exact evidence-only working-budget stop gets one bounded
-	// focused-check room: the saved verdict is changes whose only ground is unmet requirements
-	// with evidence none, the working budget was spent, no check ran or was refused, and the
-	// fresh green pass is of the very tree the verdict judged. A room already granted for that
-	// tree and requirement is never granted again.
-	var granted []Requirement
-	if !r.external && verdict.Verdict == "changes" && pass.Green && pass.Tree == r.sess.Tree && r.sess.Requests >= reviewWorkingBudget {
-		state, _, err := r.focusState(pass.Tree)
-		if err != nil {
-			return Result{}, err
-		}
-		for _, q := range evidenceOnlyGround(state, verdict.Requirements, verdict.Findings) {
-			if !slices.ContainsFunc(r.sess.FocusGranted, func(f FocusRequest) bool {
-				return f.Tree == pass.Tree && identity(f.Requirement) == identity(q.Requirement)
-			}) {
-				r.sess.FocusGranted = append(r.sess.FocusGranted, FocusRequest{Tree: pass.Tree, Requirement: q.Requirement})
-				granted = append(granted, q)
-			}
-		}
-		if len(granted) > 0 {
-			r.sess.FocusOpen = true
-		}
-	}
 	attempts := append(slices.Clone(r.sess.Attempts), Submitted{
 		Pass: r.pass.N, Tree: r.sess.Tree, Verdict: verdict.Verdict, Findings: verdict.Findings,
 	})
@@ -491,16 +466,9 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		"Earlier green evidence and approval do not clear this blocker. Fresh verification:\n" +
 		evidence + "\n" +
 		"Use the actual results, including failures and unrun items. Do not infer an operator\n" +
-		"explanation. Submit changes if unresolved, or explicitly approve after resolving it;\n" +
+		"explanation. Continue the focused diagnosis and repair as needed. Submit changes only with a concrete\n" +
+		"reason you cannot repair the blocker, or approve after resolving it;\n" +
 		"edits still require ordinary external exact verification before commit.\n"
-	if len(granted) > 0 {
-		var room strings.Builder
-		room.WriteString("The working budget is spent, but this reopen allows one focused check before your decision: the next request may run one focused shell check of the unresolved requirement on the current tree; cite its exact command in your verdict. After it, every request must answer with a verdict:\n")
-		for _, q := range granted {
-			room.WriteString("- " + q.Requirement + "\n")
-		}
-		feedback += room.String()
-	}
 	delivery, _, err := deliverySection(r.in.Candidate, r.seenTree(), pass.Tree)
 	if err != nil {
 		return Result{}, err
@@ -511,7 +479,7 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		r.sess.GreenTree = pass.Tree
 	}
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -688,7 +656,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 		feedback += "The new tree passed checks but has not been reviewed. Inspect these changes and submit_review for the current contents; do not restart the whole critique."
 	} else {
 		env.Progress(fmt.Sprintf("kogen: review %d: final verification failed; continuing targeted repairs", n))
-		feedback += "Final verification of your repairs failed. Fix these failures and regressions from your edits; do not restart a whole-change critique. If observed evidence demonstrates a protected fixture defect, use submit_review changes with a blocking finding at that protected path instead of a production workaround, including a test-facing hidden comment.\n" +
+		feedback += "Final verification of your repairs failed. Fix these failures and regressions from your edits; do not restart a whole-change critique. If observed evidence demonstrates a protected fixture defect, use submit_review changes with the concrete protection boundary in cannot_repair and in a blocking finding at that protected path instead of a production workaround, including a test-facing hidden comment.\n" +
 			env.Feedback(final, SubmitReviewTool)
 	}
 	feedback += r.listedBlock()
@@ -736,7 +704,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	}
 	r.pass = final
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -818,11 +786,11 @@ func failureIdentities(p verify.Pass) []string {
 // of consecutive prose-only turns: a tool call since the last reminder restores it, up to
 // noToolReminderCap reminders per review. Spending an
 // allowance again ends this review without a verdict (run.invalidStop).
-const reviewBudgetNotice = "Your review working budget is spent. "
+const reviewBudgetNotice = "Your review working budget is spent. " // Prefix of historical notices.
 
-// reviewWorkingBudget is the request count at which the working budget is spent and every
-// further request must read remaining required source or answer with a verdict, unless
-// a reopened review holds an open focused-check room (Session.FocusOpen).
+// reviewWorkingBudget is the working-request target. Beyond it, unanswered
+// source gaps and repeated tool work without new evidence spend the existing
+// rejection allowance; the count alone does not restrict tool choice.
 const reviewWorkingBudget = 12
 
 // noToolReminderCap is the most reminders a review gives for prose-only turns.
@@ -833,12 +801,15 @@ func budgetNotice(input []any, notice string) []any {
 	for _, item := range input {
 		m := asItem(item)
 		text, _ := m["content"].(string)
-		if m["role"] == "user" && strings.HasPrefix(text, reviewBudgetNotice) {
+		if m["role"] == "user" && isReadNotice(text) {
 			continue
 		}
 		out = append(out, item)
 	}
-	return append(out, map[string]any{"role": "user", "content": notice})
+	if notice != "" {
+		out = append(out, map[string]any{"role": "user", "content": notice})
+	}
+	return out
 }
 
 // pendingRead is the allowance state since the last delivered required part.
@@ -867,27 +838,33 @@ func deliveredParts(before, after []string) bool {
 func (r *run) converse(ctx context.Context) (Verdict, error) {
 	env := r.env
 	for {
-		overBudget := r.sess.Requests >= reviewWorkingBudget && !r.sess.FocusOpen
+		afterTarget := r.sess.Requests >= reviewWorkingBudget
 		r.sess.Requests++
 		if err := r.save(route.StageReview); err != nil {
 			return Verdict{}, err
 		}
-		force := ""
-		notice := ""
-		required := r.sess.Remind || overBudget
+		force, notice := "", ""
+		var before, projected []string
+		if afterTarget || r.sess.Remind {
+			var err error
+			before, err = r.unread(completedInput(r.sess.Input))
+			if err != nil {
+				return Verdict{}, err
+			}
+			before = slices.Clone(before)
+			projected, err = r.unread(r.sess.Input)
+			if err != nil {
+				return Verdict{}, err
+			}
+		}
+		stalledRead := afterTarget && !r.sess.ToolProgress && len(projected) > 0 && !deliveredParts(before, projected)
+		required := r.sess.Remind || stalledRead
+		if stalledRead {
+			notice = stalledReadNotice + reminderText(nil, projected)
+		}
+		r.sess.Input = budgetNotice(r.sess.Input, notice)
 		if required {
-			var unread []string
-			if !r.external {
-				var err error
-				if unread, err = r.unread(r.sess.Input); err != nil {
-					return Verdict{}, err
-				}
-			}
-			tool := reminderTool(unread)
-			if overBudget {
-				notice = reviewBudgetNotice + reminderText(nil, unread)
-				r.sess.Input = budgetNotice(r.sess.Input, notice)
-			}
+			tool := reminderTool(projected)
 			mode := "text_fallback"
 			if provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
 				mode = "api_forced"
@@ -895,19 +872,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			}
 			env.Event(map[string]any{
 				"event": "review_tool_choice", "review": r.in.Number, "tool": tool, "mode": mode,
-				"unread": len(unread), "rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
+				"unread": len(projected), "rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
 			})
-		}
-		// Snapshot the delivered inventory before the request (not the inventory
-		// projected by tool outputs or prefills queued in its input).
-		var before []string
-		if overBudget && !r.external {
-			var err error
-			before, err = r.unread(completedInput(r.sess.Input))
-			if err != nil {
-				return Verdict{}, err
-			}
-			before = slices.Clone(before)
 		}
 		send := func() (*provider.Response, []any, error) {
 			requestSession := r.sess
@@ -924,7 +890,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 					if err != nil {
 						return nil, err
 					}
-					if overBudget {
+					if notice != "" {
 						prepared = budgetNotice(prepared, notice)
 					}
 					return prepared, nil
@@ -935,7 +901,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		if err != nil && refusesCeiling(err) {
 			// The Env refused the whole conversation before sending: the reviewer resets its own
 			// working context once and sends the request again (reset.go).
-			event, progress, rerr := r.reset(err, &force, &notice)
+			event, progress, rerr := r.reset(err, &force, &notice, afterTarget && deliveredParts(before, projected))
 			if rerr != nil {
 				return Verdict{}, rerr
 			}
@@ -944,14 +910,13 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			}
 			env.Event(event)
 			env.Progress(progress)
+			required = r.sess.Remind || notice != ""
 			before = r.sess.ResetUnread
 			resp, active, err = send()
 		}
 		if err != nil {
 			return Verdict{}, err
 		}
-		// The one open request a granted focused-check room allowed has been answered.
-		r.sess.FocusOpen = false
 		// The reminder request is over: ordinary tool choice again.
 		r.sess.Remind = false
 		r.sess.Usage = r.sess.Usage.Plus(ResponseTokens(r.sess.Role, resp))
@@ -961,7 +926,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		input := slices.Concat(active, tools.Replay(resp.Items))
 		var unread []string
 		advanced := false
-		if overBudget && !r.external {
+		if afterTarget {
 			unread, err = r.unread(completedInput(input))
 			if err != nil {
 				return Verdict{}, err
@@ -998,6 +963,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		focusExempt := false
 		sourceOnly := 0
 		changes := false
+		toolProgress := false
 		for i := range calls {
 			call := calls[i]
 			if err := env.Err(); err != nil {
@@ -1029,6 +995,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 						problems = probs
 						outs = append(outs, call.Output(tools.Cut("invalid verdict:\n"+strings.Join(probs, "\n"))))
 					} else {
+						toolProgress = true
 						outs = append(outs, call.Output(tools.Cut(text)))
 					}
 					continue
@@ -1062,6 +1029,9 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				if err != nil {
 					return Verdict{}, err
 				}
+				// Compare the tool result before attaching unique probe metadata.
+				evidence := out.Cut().Value()
+				tree := r.seenTree()
 				command, _ := call.Args()["command"].(string)
 				probe := call.Name == "shell" && command != ""
 				if probe {
@@ -1072,6 +1042,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 					if err != nil {
 						return Verdict{}, err
 					}
+					tree = after
 					if probe {
 						pr := ProbeRun{
 							Ref:     "probe-" + strconv.Itoa(len(r.sess.ProbeRuns)+1),
@@ -1081,6 +1052,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 							pr.Refused = rs.Refused(call)
 						}
 						r.sess.ProbeRuns = append(r.sess.ProbeRuns, pr)
+						evidence = []any{evidence, pr.Refused}
 						out.Text = probeResult(pr, out.Text)
 					}
 					if before == r.seenTree() {
@@ -1109,11 +1081,27 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 					}
 				}
 				outs = append(outs, call.Output(result))
+				key := provider.Fingerprint([]any{tree, call.Name, call.Args(), evidence}).SHA256
+				if !r.sess.ToolEvidence[key] {
+					if r.sess.ToolEvidence == nil {
+						r.sess.ToolEvidence = make(map[string]bool)
+					}
+					r.sess.ToolEvidence[key] = true
+					toolProgress = true
+				}
 			}
 		}
-		// An ordinary tool turn past the target needs delivery progress while
-		// source remains unread. A refusal qualifies only for missing source.
-		waiting := overBudget && !r.external && len(calls) > 0 && verdict == nil && problems == nil && len(unread) > 0
+		// Beyond the working target, new evidence or actual source delivery keeps
+		// ordinary tools available. Repetition spends the existing allowance.
+		r.sess.ToolProgress = toolProgress || advanced
+		ordinary := afterTarget && len(calls) > 0 && verdict == nil && problems == nil
+		waiting := ordinary && len(unread) > 0
+		stalled := ordinary && len(unread) == 0 && !r.sess.ToolProgress
+		const stallReason = "Review stalled: tool calls repeated without new evidence or candidate changes. Run a new focused check or make a scoped repair; submit changes only if you can name the concrete reason repair cannot proceed."
+		if stalled {
+			problems = []string{stallReason}
+			outs = append(outs, map[string]any{"role": "user", "content": stallReason})
+		}
 		if waiting {
 			problems = []string{fmt.Sprintf("%d pinned part(s) unread; read them before a verdict; no reading progress", len(unread))}
 		}
@@ -1131,7 +1119,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		}
 
 		exempt := false
-		if overBudget && !r.external {
+		if afterTarget {
 			if waiting || sourceOnly > 0 || len(calls) == 0 {
 				exempt = advanced
 				if !exempt && len(outs) > 0 && (r.sess.PendingRead == 0 || r.sess.PendingRead == readRetry) {
@@ -1150,8 +1138,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 						}
 					}
 				}
-				// Retain the initial ordinary tool turn of the existing working budget.
-				exempt = exempt || waiting && r.sess.PrevUnread == 0
+				// Keep the first post-target chance to retrieve source and allow new diagnosis.
+				exempt = exempt || waiting && (r.sess.PrevUnread == 0 || toolProgress)
 			}
 			if waiting || advanced || sourceOnly > 0 && changes {
 				r.sess.PrevUnread = len(unread)
@@ -1188,7 +1176,19 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		case problems != nil:
 			if r.sess.Rejected >= 1 {
 				r.rejectedLine(problems)
-				return Verdict{}, r.invalidStop(problems, "rejected_verdict_exhausted", false)
+				stop := r.invalidStop(problems, "rejected_verdict_exhausted", false)
+				if stalled || waiting {
+					// Keep the exact diagnosis and the current conversation for Resume.
+					if waiting {
+						input = append(input, map[string]any{"role": "user", "content": problems[0]})
+					}
+					r.sess.Input = input
+					if err := r.save(route.StageReview); err != nil {
+						return Verdict{}, err
+					}
+					stop.Lines = append(stop.Lines, problems...)
+				}
+				return Verdict{}, stop
 			}
 			r.sess.Rejected++
 			r.allowance("rejected_verdict", problems)
@@ -1219,7 +1219,7 @@ func (r *run) refreshVerification(ctx context.Context, args map[string]any) (str
 	if v, ok := args["refresh_verification"].(bool); !ok || !v {
 		return refuse("it must be the boolean true")
 	}
-	for _, key := range []string{"verdict", "findings", "requirements"} {
+	for _, key := range []string{"verdict", "findings", "requirements", "cannot_repair"} {
 		if _, present := args[key]; present {
 			return refuse("it is a request, not a verdict; submit it without verdict, findings or requirements")
 		}
@@ -1396,11 +1396,29 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		for _, q := range evidenceOnlyGround(state, requirements, findings) {
 			if !slices.ContainsFunc(r.sess.FocusRequested, func(f FocusRequest) bool { return f.Tree == tree && identity(f.Requirement) == identity(q.Requirement) }) {
 				r.sess.FocusRequested = append(r.sess.FocusRequested, FocusRequest{Tree: tree, Requirement: q.Requirement})
-				problems = append(problems, `requirement "`+q.Requirement+`" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit the same changes verdict with a blocking finding that states the concrete reason it cannot run`)
+				problems = append(problems, `requirement "`+q.Requirement+`" has no evidence, and that is the only ground of this changes verdict: no focused check of the candidate has run in this review and no tool or environment limitation is recorded. A missing check is unverified, not a defect of the candidate. Run one focused check of this requirement with shell on the current tree and cite its exact command, or, when it cannot safely run here, submit changes with cannot_repair and a blocking finding that states the concrete reason it cannot run`)
 			}
 		}
 		if len(problems) > 0 {
 			return nil, problems, 0, nil
+		}
+	}
+	findings, dropped := cutFindings(findings)
+	var reason string
+	if !r.external {
+		provided, present := args["cannot_repair"]
+		if verdict == "approve" && present {
+			return nil, []string{"cannot_repair belongs only on a changes verdict"}, 0, nil
+		}
+		if verdict == "changes" {
+			text, _ := provided.(string)
+			reason = strings.TrimSpace(text)
+			if reason == "" || !slices.ContainsFunc(findings, func(f map[string]any) bool {
+				message, _ := f["message"].(string)
+				return f["severity"] == "blocking" && strings.Contains(message, reason)
+			}) {
+				return nil, []string{"Findings alone do not stop native Review. Repair supported defects within the approved Intent using the review tools. If repair cannot proceed, supply the concrete reason in cannot_repair and include it in a blocking path/line finding."}, 0, nil
+			}
 		}
 	}
 	for _, q := range requirements {
@@ -1408,8 +1426,7 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 			r.sess.Listed = append(r.sess.Listed, q.Requirement)
 		}
 	}
-	findings, dropped := cutFindings(findings)
-	return &Verdict{Verdict: verdict, Findings: findings, Dropped: dropped, Requirements: requirements}, nil, 0, nil
+	return &Verdict{Verdict: verdict, CannotRepair: reason, Findings: findings, Dropped: dropped, Requirements: requirements}, nil, 0, nil
 }
 
 // collapseFindings keeps the first of each group of findings with the same path, line, severity

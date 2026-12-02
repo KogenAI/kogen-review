@@ -260,7 +260,7 @@ func TestRejectedVerdictFeedbackIsCarriedOnceAcrossResets(t *testing.T) {
 		answer(call("call-read", "read_file", `{"path":"app.txt"}`)),
 		filler(call("call-submit-1", "submit_review", `{"verdict":"approve","findings":[{"path":"missing.txt","line":1,"severity":"note","message":"m"}]}`)),
 		answer(call("call-list", "list_files", `{"path":"."}`)),
-		answer(call("call-submit-2", "submit_review", `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"m"}]}`)),
+		answer(call("call-submit-2", "submit_review", `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"app.txt needs an edit outside the approved Intent"}],"cannot_repair":"app.txt needs an edit outside the approved Intent"}`)),
 	}
 	_, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "reset-feedback stop", err, "candidate", "review_blocked")
@@ -525,7 +525,7 @@ func TestSharedTestSupportLineOnceOnResetAndPartsRoutes(t *testing.T) {
 func TestFocusRequestSurvivesReset(t *testing.T) {
 	in, h := newCeilingReview(t, 1000)
 	h.readAll = true
-	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified: the required service is unavailable in this checkout"}],"cannot_repair":"the required service is unavailable in this checkout","requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
 	h.answers = []*provider.Response{submitReview(objection), filler(call("read", "read_file", `{"path":"app.txt"}`)), submitReview(objection)}
 	_, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "stop", err, "candidate", "review_blocked")
@@ -535,36 +535,38 @@ func TestFocusRequestSurvivesReset(t *testing.T) {
 	}
 }
 
-// TestFocusRoomSurvivesReset pins that a granted focused-check room and its open marker travel
-// through a working-window reset: the open request the Env refuses over the ceiling is re-sent
-// still open, with the grant and the marker kept, and the marker is cleared only once the request
-// was answered.
-func TestFocusRoomSurvivesReset(t *testing.T) {
-	t.Parallel()
-	in, h := newCeilingReview(t, 0)
+// A reset archives the earlier check without allowing repetitions to count as
+// new evidence. The stopped review keeps its candidate and exact diagnosis.
+func TestRepeatedCheckDoesNotBuyTurnsAcrossReset(t *testing.T) {
+	in, h := newCeilingReview(t, 1000)
 	h.readAll = true
-	h.refuseNext = 1
 	pass := greenPass()
-	raw, err := evidenceOnlyStopSession(14, nil).Encode()
+	saved := evidenceOnlyStopSession()
+	saved.Verdict, saved.Tree = nil, ""
+	saved.Rejected = 0
+	raw, err := saved.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
-	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
-	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
-	h.answers = []*provider.Response{submitReview(objection)}
-	_, err = review.Independent{}.Resume(context.Background(), in, h)
-	wantError(t, "room-reset stop", err, "candidate", "review_blocked")
-	eq(t, "room-reset refusals", len(h.refusals), 1)
-	for i, s := range h.sessions {
-		deepEq(t, fmt.Sprintf("room-reset session %d grant", i), s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
-		eq(t, fmt.Sprintf("room-reset session %d open", i), s.FocusOpen, true)
+	in.Checkpoint = &review.Checkpoint{Stage: route.StageReview, Pass: &pass, Base: &pass, Session: raw}
+	const check = `{"command":"cat app.txt"}`
+	h.answers = []*provider.Response{filler(call("first", "shell", check)), answer(call("second", "shell", check)), answer(call("third", "shell", check))}
+	res, err := review.Independent{}.Resume(context.Background(), in, h)
+	e := wantError(t, "repeated check", err, "candidate", "review_invalid")
+	eq(t, "one reset", len(h.refusals), 1)
+	eq(t, "answered requests", len(h.requests), 3)
+	for _, r := range h.requests {
+		eq(t, "ordinary tool choice", r.ForceTool, "")
 	}
-	eq(t, "room-reset re-sent open", h.requests[0].ForceTool, "")
+	if res.Invalid == nil || len(e.Lines) != 1 || !strings.Contains(e.Lines[0], "without new evidence") {
+		t.Fatalf("lost stall diagnosis: %v, %v", e.Lines, res.Invalid)
+	}
 	s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eq(t, "room-reset marker cleared", s.FocusOpen, false)
-	deepEq(t, "room-reset grant kept", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
+	if !strings.Contains(fmt.Sprint(s.Input), e.Lines[0]) {
+		t.Fatal("checkpoint lost stall diagnosis")
+	}
+	eq(t, "candidate retained", s.Seen, greenTree)
 }

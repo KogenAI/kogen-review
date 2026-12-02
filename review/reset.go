@@ -102,7 +102,7 @@ func (r *run) measure(input []any, force string) (tools.Measurement, error) {
 // Env's refusal) by the unchanged mandatory opening, one bounded handoff and Kogen's newest
 // undelivered messages, archives the replaced conversation and returns the event to record. It
 // returns refused unchanged, without a record, when the mandatory material does not fit.
-func (r *run) reset(refused error, force *string, notice *string) (map[string]any, string, error) {
+func (r *run) reset(refused error, force *string, notice *string, lostDelivery bool) (map[string]any, string, error) {
 	env := r.env
 	w := r.sess.Input
 
@@ -134,7 +134,7 @@ func (r *run) reset(refused error, force *string, notice *string) (map[string]an
 			feedback = append(feedback, map[string]any{"role": "user", "content": text})
 		case m["role"] == "user":
 			content, isText := m["content"].(string)
-			if isText && !strings.HasPrefix(content, reviewBudgetNotice) && !isHandoff(item) {
+			if isText && !isReadNotice(content) && !isHandoff(item) {
 				feedback = append(feedback, map[string]any{"role": "user", "content": content})
 			}
 		}
@@ -148,12 +148,16 @@ func (r *run) reset(refused error, force *string, notice *string) (map[string]an
 		unread = keepIn(unread, r.sess.ResetUnread)
 	}
 
-	// A refused request did not deliver pending reads. Refresh both forms of guidance.
-	if *notice != "" && !r.external {
-		*notice = reviewBudgetNotice + reminderText(nil, unread)
-		if *force != "" {
-			*force = reminderTool(unread)
-		}
+	// The refused request did not deliver pending reads. Restore read guidance
+	// if a pending delivery was lost or a stalled delivery remains stalled.
+	wasStalled := *notice != ""
+	*notice = ""
+	if len(unread) > 0 && (wasStalled || lostDelivery) {
+		*notice = stalledReadNotice + reminderText(nil, unread)
+	}
+	*force = ""
+	if (r.sess.Remind || *notice != "") && provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
+		*force = reminderTool(unread)
 	}
 
 	mandatory := slices.Concat(opening, feedback)

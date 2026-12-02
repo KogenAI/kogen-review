@@ -8,8 +8,8 @@ import (
 )
 
 // The reviewer's model-facing policy, owned here: its instructions (prompts/reviewer.md and the
-// limit-raise rule) and its submission tool. Every byte is the one the reviewers have always been
-// given (testdata/prompts_golden.json, testdata/defs_golden.json).
+// limit-raise rule) and its submission tool. The model-facing bytes are recorded in
+// testdata/prompts_golden.json and testdata/defs_golden.json.
 
 //go:embed prompts/*.md
 var promptFiles embed.FS
@@ -47,16 +47,25 @@ const ProbeInputsRule = "Probe inputs: temporary probe inputs (an added assertio
 // RefreshRule is the review rule on the one fresh verification a reviewer may request after its
 // own in-scope repairs; only the native reviewer's instructions carry it (the external reviewer
 // has no submit_review tool).
-const RefreshRule = "Refresh verification: when the only remaining obstacle to approving a candidate you repaired in scope is that the acceptance or check evidence is of an earlier tree, call submit_review once with only refresh_verification: true (no verdict, findings or requirements), then use the returned results. It is a request, not a verdict, and it is allowed once per review; a real defect is a changes verdict."
+const RefreshRule = "Refresh verification: when the only remaining obstacle to approving a candidate you repaired in scope is that the acceptance or check evidence is of an earlier tree, call submit_review once with only refresh_verification: true (no verdict, findings or requirements), then use the returned results. It is a request, not a verdict, and it is allowed once per review; repair real defects before requesting verification."
 
 // unsupportedClaimsRule distinguishes incidental candidate claims from required outcomes.
-const unsupportedClaimsRule = `Consult the approved Intent and actual review evidence to distinguish required outcomes from incidental candidate-authored claims. Do not invent measurements.
+const claimExamples = `Consult the approved Intent and actual review evidence to distinguish required outcomes from incidental candidate-authored claims. Do not invent measurements.
 Unsupported candidate-authored prose or figures in documentation, comments or changelogs are scoped repairs when the approved Intent does not require the claimed outcome: remove the claim or restate only what you actually measured, verify the repair, and approve if no substantive blockers remain.
 If the Intent asks for a feature and says nothing about performance, and the candidate implements it but adds a README line saying this is 3x faster while your probe measures about 1.1x, remove the line or correct it to the measured figure, verify green, and approve.
-If instead the Intent requires the operation to be at least 2x faster and your probe measures 1.1x, submit changes with a blocking finding naming that requirement and the measured 1.1x; deleting or correcting the prose does not meet the requirement.
-Correct or remove a false candidate-authored code comment about behaviour the Intent does not mention, verify the repair, and approve when no blockers remain.
-Do not edit a false statement in a protected file: submit changes with a blocking finding naming the protected path.
-With no unsupported statement and no other defect, approve unchanged without an extra round or edit.`
+`
+
+const requiredPerformance = "If instead the Intent requires the operation to be at least 2x faster and your probe measures 1.1x, "
+const performanceFinding = "a blocking finding naming that requirement and the measured 1.1x; deleting or correcting the prose does not meet the requirement.\n"
+const falseComment = "Correct or remove a false candidate-authored code comment about behaviour the Intent does not mention, verify the repair, and approve when no blockers remain.\n"
+const protectedClaim = "Do not edit a false statement in a protected file: submit changes with "
+const unchangedClaim = "With no unsupported statement and no other defect, approve unchanged without an extra round or edit."
+
+const unsupportedClaimsRule = claimExamples + requiredPerformance + "submit changes with " + performanceFinding + falseComment +
+	protectedClaim + "a blocking finding naming the protected path.\n" + unchangedClaim
+
+const nativeUnsupportedClaimsRule = claimExamples + requiredPerformance + "repair it in scope or, when you cannot, submit changes with the concrete reason in cannot_repair and " + performanceFinding + falseComment +
+	protectedClaim + "cannot_repair explaining the protection and a blocking finding naming the protected path.\n" + unchangedClaim
 
 func promptFile(name string) string {
 	b, err := promptFiles.ReadFile("prompts/" + name + ".md")
@@ -69,7 +78,7 @@ func promptFile(name string) string {
 // ReviewerInstructions are the native reviewer's instructions, byte for byte what the model
 // receives: the reviewer prompt and the limit-raise rule.
 func ReviewerInstructions() string {
-	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + recordedProbeRule + "\n" + SharedTestSupportRule + "\n" + ProbeInputsRule + "\n" + RefreshRule + "\n" + unsupportedClaimsRule + "\n"
+	return promptFile("reviewer") + "\n" + StaleRedundantRule + "\n" + LimitRaises + "\n" + RequirementsRule + "\n" + recordedProbeRule + "\n" + SharedTestSupportRule + "\n" + ProbeInputsRule + "\n" + RefreshRule + "\n" + nativeUnsupportedClaimsRule + "\n"
 }
 
 // ReviewerToolDefinitions returns the model-facing definition of each named tool, in order: the
@@ -101,12 +110,13 @@ func submitReviewDef() map[string]any {
 		"type":        "function",
 		"name":        SubmitReviewTool,
 		"strict":      false,
-		"description": "Submit the review: verdict approve or changes, with findings and the evidence for each requirement.",
+		"description": "Submit the review with findings and requirement evidence. For changes, state why repair cannot proceed in cannot_repair and in a blocking path/line finding.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"verdict":              map[string]any{"type": "string", "enum": []any{"approve", "changes"}},
 				"refresh_verification": map[string]any{"type": "boolean"},
+				"cannot_repair":        map[string]any{"type": "string", "description": "Concrete boundary preventing scoped repair; required for changes and included in a blocking finding."},
 				"findings": map[string]any{
 					"type": "array",
 					"items": map[string]any{

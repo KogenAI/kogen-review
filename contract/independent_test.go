@@ -110,11 +110,11 @@ func TestIndependentReviewApprovesTheGreenPass(t *testing.T) {
 func TestIndependentReviewChangesIsTheReviewBlockedStop(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
-	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"wrong"}]}`)}
+	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`)}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	e := wantError(t, "independent-blocked", err, "candidate", "review_blocked")
 	eq(t, "independent-blocked exit", e.Exit, 1)
-	deepEq(t, "independent-blocked lines", e.Lines, []string{"review: app.txt:2: wrong"})
+	deepEq(t, "independent-blocked lines", e.Lines, []string{"review: app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
 	eq(t, "independent-blocked last review", h.last.Verdict, "changes")
 	eq(t, "independent-blocked result verdict", res.Record.Verdict, "changes")
 	eq(t, "independent-blocked result findings", len(res.Record.Findings), 1)
@@ -126,14 +126,14 @@ func TestIndependentReviewChangesIsTheReviewBlockedStop(t *testing.T) {
 	}
 	eq(t, "independent-blocked session verdict", s.Verdict.Verdict, "changes")
 	eq(t, "independent-blocked session tree", s.Tree, greenTree)
-	deepEq(t, "review-account session blockers", s.Blockers, []string{"app.txt:2: wrong"})
+	deepEq(t, "review-account session blockers", s.Blockers, []string{"app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
 	acct := res.Account
 	if acct == nil {
 		t.Fatal("review-account: the blocked review has no Account")
 	}
 	eq(t, "review-account blocked requests", acct.Review.Requests, 1)
 	eq(t, "review-account blockers", acct.Effect.Blockers, 1)
-	deepEq(t, "review-account defects", acct.Effect.Defects, []string{"app.txt:2: wrong"})
+	deepEq(t, "review-account defects", acct.Effect.Defects, []string{"app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
 	eq(t, "review-account first tree green", acct.Effect.FirstTreeGreen, false)
 }
 
@@ -733,19 +733,19 @@ func TestIndependentReviewHandsOnCollapsedBoundedFindings(t *testing.T) {
 	in, h := newReview(t)
 	var items []string
 	add := func(i int) {
-		items = append(items, fmt.Sprintf(`{"path":"app.txt","line":%d,"severity":"blocking","message":"defect %d"}`, i, i))
+		items = append(items, fmt.Sprintf(`{"path":"app.txt","line":%d,"severity":"blocking","message":"The approved Intent excludes the required edit: defect %d"}`, i, i))
 	}
 	add(0)
 	add(0)
 	for i := 1; i <= 60; i++ {
 		add(i)
 	}
-	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[` + strings.Join(items, ",") + `]}`)}
+	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","cannot_repair":"The approved Intent excludes the required edit","findings":[` + strings.Join(items, ",") + `]}`)}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	e := wantError(t, "independent-findings", err, "candidate", "review_blocked")
 	var want []string
 	for i := 0; i < 50; i++ {
-		want = append(want, fmt.Sprintf("review: app.txt:%d: defect %d", i, i))
+		want = append(want, fmt.Sprintf("review: app.txt:%d: The approved Intent excludes the required edit: defect %d", i, i))
 	}
 	deepEq(t, "independent-findings lines", e.Lines, want)
 	eq(t, "independent-findings record", len(res.Record.Findings), 50)
@@ -1025,7 +1025,7 @@ func TestIndependentReviewAccountsForBinaryAndModeOnlyRepairs(t *testing.T) {
 
 func TestFocusRequestOnceAndUnverified(t *testing.T) {
 	in, h := newReview(t)
-	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified: the required service is unavailable in this checkout"}],"cannot_repair":"the required service is unavailable in this checkout","requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
 	h.answers = []*provider.Response{submitReview(objection), submitReview(objection)}
 	_, err := (review.Independent{}).Review(context.Background(), in, h)
 	wantError(t, "focus stop", err, "candidate", "review_blocked")
@@ -1044,7 +1044,7 @@ func TestFocusRequestOnceAndUnverified(t *testing.T) {
 }
 
 func TestFocusMultipleAndAttempted(t *testing.T) {
-	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 and R2 are unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false},{"requirement":"R2","evidence":"none","ref":"","met":false}]}`
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 and R2 are unverified: their required service is unavailable in this checkout"}],"cannot_repair":"their required service is unavailable in this checkout","requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false},{"requirement":"R2","evidence":"none","ref":"","met":false}]}`
 	t.Run("multiple", func(t *testing.T) {
 		in, h := newReview(t)
 		h.answers = []*provider.Response{submitReview(objection), submitReview(objection)}
@@ -1071,94 +1071,58 @@ func TestFocusMultipleAndAttempted(t *testing.T) {
 	})
 }
 
-// evidenceOnlyStopSession is a saved native review at the exact evidence-only working-budget
-// stop: a changes verdict whose only ground is the unmet requirement R1 with evidence none, a
-// blocking finding that quotes it, the focused check already requested, and the working budget
-// spent (requests at or above 12). granted is the room already recorded for the tree, if any.
-func evidenceOnlyStopSession(requests int, granted []review.FocusRequest) review.Session {
+// evidenceOnlyStopSession is a native checkpoint from an evidence-only stop with
+// the earlier working-request target already passed.
+func evidenceOnlyStopSession() review.Session {
 	return review.Session{
 		Role: reviewRole, Usage: core.ZeroTokens(),
 		Input: []any{map[string]any{"role": "user", "content": "prior"}},
-		Seen:  greenTree, Tree: greenTree, Requests: requests, Rejected: 1,
+		Seen:  greenTree, Tree: greenTree, Requests: 14, Rejected: 1,
 		Verdict: &review.Verdict{Verdict: "changes",
 			Findings:     []map[string]any{{"path": "app.txt", "line": 1, "severity": "blocking", "message": "R1 is unverified"}},
-			Requirements: []review.Requirement{{Requirement: "R1", Evidence: "none", Ref: "", Met: false}}},
+			Requirements: []review.Requirement{{Requirement: "R1", Evidence: "none", Met: false}}},
 		Listed:         []string{"R1"},
 		FocusRequested: []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}},
-		FocusGranted:   granted,
 	}
 }
 
-// TestReopenExhaustedEvidenceOnlyStopGetsOneFocusedCheck pins that an explicit native reopen of
-// the exact evidence-only budget stop, after a fresh green Verify of the saved verdict's tree,
-// grants one bounded focused-check room: the first request is open (the reviewer may run a shell
-// check), the next is restricted, the original counters are kept, the grant is recorded in the
-// saved session and its open marker cleared once the request was answered, and the review ends
-// through the existing approval of the current tree.
-func TestReopenExhaustedEvidenceOnlyStopGetsOneFocusedCheck(t *testing.T) {
+// The reopened review may follow up on its first focused check rather than
+// being forced to submit immediately, while keeping checkpoint custody.
+func TestReopenExhaustedEvidenceOnlyStopCanContinueFocusedWork(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
 	pass := greenPass()
-	raw, err := evidenceOnlyStopSession(14, nil).Encode()
+	raw, err := evidenceOnlyStopSession().Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
 	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
 	const approved = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"cat app.txt","met":true}]}`
-	h.answers = []*provider.Response{answer(call("c1", "shell", `{"command":"cat app.txt"}`)), submitReview(approved)}
+	h.answers = []*provider.Response{shellCall("cat app.txt"), shellCall("wc -l app.txt"), submitReview(approved)}
 	res, err := review.Independent{}.Resume(context.Background(), in, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	eq(t, "reopen verdict", res.Record.Verdict, "approve")
-	eq(t, "reopen requests", len(h.requests), 2)
-	eq(t, "reopen first request open", h.requests[0].ForceTool, "")
-	eq(t, "reopen second request restricted", h.requests[1].ForceTool, "submit_review")
-	if !strings.Contains(fmt.Sprint(h.requests[0].Input), "one focused check") || !strings.Contains(fmt.Sprint(h.requests[0].Input), "R1") {
-		t.Error("the reopen feedback does not name the unresolved requirement and its one focused check")
+	eq(t, "reopen requests", len(h.requests), 3)
+	for _, r := range h.requests {
+		eq(t, "reopen tool choice", r.ForceTool, "")
+	}
+	if !strings.Contains(fmt.Sprint(h.requests[0].Input), "R1 is unverified") || !strings.Contains(fmt.Sprint(h.requests[0].Input), "Fresh verification") {
+		t.Fatal("reopen feedback lost the saved blocker or fresh verification")
 	}
 	s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deepEq(t, "reopen grant", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
-	eq(t, "reopen marker cleared", s.FocusOpen, false)
-	eq(t, "reopen requests kept", s.Requests, 16)
+	eq(t, "reopen requests kept", s.Requests, 17)
 	eq(t, "reopen rejected kept", s.Rejected, 1)
+	deepEq(t, "reopen diagnosis kept", s.FocusRequested, evidenceOnlyStopSession().FocusRequested)
 }
 
-// TestReopenRoomIsNotGrantedTwice pins that a room already recorded for the tree and requirement
-// is never granted again: resuming the same saved state restricts every request even though the
-// reviewer did not use the check.
-func TestReopenRoomIsNotGrantedTwice(t *testing.T) {
-	t.Parallel()
-	in, h := newReview(t)
-	pass := greenPass()
-	raw, err := evidenceOnlyStopSession(15, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}}).Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
-	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
-	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
-	h.answers = []*provider.Response{submitReview(objection)}
-	_, err = review.Independent{}.Resume(context.Background(), in, h)
-	wantError(t, "reopen-twice stop", err, "candidate", "review_blocked")
-	eq(t, "reopen-twice requests", len(h.requests), 1)
-	eq(t, "reopen-twice restricted", h.requests[0].ForceTool, "submit_review")
-	s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deepEq(t, "reopen-twice grant unchanged", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
-	eq(t, "reopen-twice no open marker", s.FocusOpen, false)
-	eq(t, "reopen-twice requests kept", s.Requests, 16)
-}
-
-// TestReopenRoomNotGivenToExternal pins that an external review never receives a focused-check
-// room: its evidence-only changes stop records no grant, no open marker and no focus request.
-func TestReopenRoomNotGivenToExternal(t *testing.T) {
+// External Review keeps its original findings-only submission contract.
+func TestExternalEvidenceOnlyVerdictDoesNotRequireNativeRepairBoundary(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
 	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
@@ -1169,112 +1133,5 @@ func TestReopenRoomNotGivenToExternal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deepEq(t, "external no grant", s.FocusGranted, []review.FocusRequest(nil))
-	eq(t, "external no open marker", s.FocusOpen, false)
 	deepEq(t, "external no focus request", s.FocusRequested, []review.FocusRequest(nil))
-}
-
-// TestFocusRoomSurvivesTheEvaluateReconstruction pins that the session a repair round rebuilds
-// carries the granted room forward, as it carries FocusRequested.
-func TestFocusRoomSurvivesTheEvaluateReconstruction(t *testing.T) {
-	t.Parallel()
-	in, h := newReview(t)
-	writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), otherText)
-	pass := greenPass()
-	raw, err := (review.Session{Role: reviewRole, Usage: core.ZeroTokens(),
-		Input: []any{map[string]any{"role": "user", "content": "prior"}},
-		Seen:  greenTree, Requests: 2, Rejected: 1,
-		FocusGranted: []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}}}).Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.Checkpoint = &review.Checkpoint{Stage: route.StageReview, Pass: &pass, Session: raw}
-	h.answers = []*provider.Response{submitReview(approve), submitReview(approve)}
-	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: otherTree}}
-	res, err := review.Independent{}.Resume(context.Background(), in, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, "evaluate-repair verdict", res.Record.Verdict, "approve")
-	found := false
-	for _, save := range h.saves {
-		s, err := review.DecodeSession(save.Session)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Repaired {
-			found = true
-			deepEq(t, "evaluate-repair grant", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
-			eq(t, "evaluate-repair rejected kept", s.Rejected, 1)
-		}
-	}
-	if !found {
-		t.Fatal("the review made no repair reconstruction")
-	}
-}
-
-// TestSessionWithoutRoomFieldsEncodesAsBefore pins that a session without a room encodes exactly
-// as today (no focus_granted or focus_open key) and decodes back without one.
-func TestSessionWithoutRoomFieldsEncodesAsBefore(t *testing.T) {
-	t.Parallel()
-	s := review.Session{Role: reviewRole, Usage: core.ZeroTokens(), Input: []any{map[string]any{"role": "user", "content": "prior"}}}
-	raw, err := s.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "focus_granted") || strings.Contains(string(raw), "focus_open") {
-		t.Fatalf("a session without a room encodes the room fields: %s", raw)
-	}
-	back, err := review.DecodeSession(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deepEq(t, "room decode granted", back.FocusGranted, []review.FocusRequest(nil))
-	eq(t, "room decode open", back.FocusOpen, false)
-}
-
-func TestReopenRoomEligibility(t *testing.T) {
-	cases := []struct {
-		name     string
-		requests int
-		mutate   func(*review.Session)
-		green    bool
-		granted  bool
-	}{
-		{"below budget", 11, nil, true, false},
-		{"at budget", 12, nil, true, true},
-		{"failed verification", 12, nil, false, false},
-		{"unrelated blocker", 12, func(s *review.Session) { s.Verdict.Findings[0]["message"] = "another defect" }, true, false},
-		{"refused probe", 12, func(s *review.Session) {
-			s.ProbeRuns = []review.ProbeRun{{Command: "pwd", Refused: []string{"refused"}}}
-		}, true, false},
-		{"named probe", 12, func(s *review.Session) { s.ProbeRuns = []review.ProbeRun{{Command: "cat app.txt"}} }, true, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			in, h := newReview(t)
-			pass := greenPass()
-			s := evidenceOnlyStopSession(tc.requests, nil)
-			if tc.mutate != nil {
-				tc.mutate(&s)
-			}
-			raw, err := s.Encode()
-			if err != nil {
-				t.Fatal(err)
-			}
-			in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
-			h.verifies = []verify.Pass{{N: 2, Clean: tc.green, Green: tc.green, Tree: greenTree}}
-			const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified"}],"requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
-			h.answers = []*provider.Response{submitReview(objection), submitReview(objection)}
-			_, _ = review.Independent{}.Resume(context.Background(), in, h)
-			if len(h.saves) == 0 {
-				t.Fatal("no checkpoint")
-			}
-			saved, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			eq(t, "grant", len(saved.FocusGranted) > 0, tc.granted)
-		})
-	}
 }
