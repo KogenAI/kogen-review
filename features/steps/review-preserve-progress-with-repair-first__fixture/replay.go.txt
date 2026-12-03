@@ -1,0 +1,247 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/provider"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-review/review"
+)
+
+// The fake host pins a line of the green diff per part. The actor follows the
+// current targeted guidance, not a private cursor into this inventory.
+type movingEnv struct {
+	*fakeEnv
+	paths, lines                                  []string
+	seen                                          map[string]bool
+	sent, post, windows                           int
+	refusedAt                                     int
+	paused, continued, premature, rejected, stall bool
+	tree                                          string
+}
+
+func (h *movingEnv) Prepare(tree string, m review.MaterialSet, _ project.Role, _ string, _, _ []any) ([]any, error) {
+	if tree != h.tree {
+		return nil, fmt.Errorf("wrong material tree")
+	}
+	for i, line := range h.lines {
+		if !strings.Contains(m.Source, "+"+line+"\n") {
+			return nil, fmt.Errorf("missing pinned diff line %d", i)
+		}
+		writeFile(h.t, filepath.Join(h.dir, filepath.Base(h.paths[i])), "+"+line+"\n")
+	}
+	return []any{map[string]any{"role": "user", "content": m.Authority + "\nPinned source catalog:\n" + strings.Join(h.paths, "\n")}}, nil
+}
+
+// On the large case the host fills a fitting prefix in the first windows.
+// This is a local delivery fixture, not a reconstruction of Studio's payloads.
+func (h *movingEnv) Prefill(_ project.Role, _ string, _, input []any) ([]any, error) {
+	if len(h.paths) != 368 || h.sent >= 12 {
+		return input, nil
+	}
+	start := 14 * h.sent
+	return append(input, map[string]any{"role": "user", "content": "Fixture pinned source:\n" + strings.Join(h.lines[start:start+14], "\n")}), nil
+}
+func (h *movingEnv) contents(input []any) map[string]bool {
+	have := map[string]bool{}
+	ids := map[string]string{}
+	var pending []string
+	for _, v := range input {
+		m, _ := v.(map[string]any)
+		if text, ok := m["content"].(string); ok && m["role"] == "user" && strings.HasPrefix(text, "Fixture pinned source:\n") {
+			for _, line := range strings.Split(strings.TrimPrefix(text, "Fixture pinned source:\n"), "\n") {
+				for i, want := range h.lines {
+					if line == want {
+						pending = append(pending, h.paths[i])
+						break
+					}
+				}
+			}
+		}
+		if m["type"] == "function_call" || m["role"] == "assistant" {
+			for _, p := range pending {
+				have[p] = true
+			}
+			pending = nil
+		}
+		id, _ := m["call_id"].(string)
+		if m["name"] == "read_file" {
+			s, _ := m["arguments"].(string)
+			var a struct{ Path string }
+			if json.Unmarshal([]byte(s), &a) == nil {
+				ids[id] = a.Path
+			}
+		}
+		if m["type"] == "function_call_output" {
+			p := ids[id]
+			if p != "" {
+				for i, q := range h.paths {
+					if p == q && m["output"] == "1\t+"+h.lines[i] {
+						have[p] = true
+						break
+					}
+				}
+			}
+		}
+	}
+	return have
+}
+func (h *movingEnv) Unread(input []any) ([]string, error) {
+	have := h.contents(input)
+	var missing []string
+	for _, p := range h.paths {
+		if !have[p] {
+			missing = append(missing, p)
+		}
+	}
+	return missing, nil
+}
+
+var partHint = regexp.MustCompile(`\.kogen/local/runs/fixture-run/part-[0-9]+\.txt`)
+
+func (h *movingEnv) Request(ctx context.Context, r review.Request) (*provider.Response, []any, error) {
+	if h.sent > 2*len(h.paths)+20 {
+		return nil, nil, errors.New("no bounded completion")
+	}
+	large := len(h.paths) == 368
+	if large && h.sent >= 15 && (h.sent-15)%5 == 0 && h.windows < 9 && h.refusedAt != h.sent {
+		h.refusedAt = h.sent
+		h.windows++
+		return nil, nil, sys.Fail("candidate", "context_budget_exceeded", "nothing sent", 1)
+	}
+	if large && h.windows >= 2 && !h.paused {
+		h.paused = true
+		return nil, nil, context.Canceled
+	}
+	input, e := r.Prefill(r.Input)
+	if e != nil {
+		return nil, nil, e
+	}
+	h.sent++
+	before := len(h.seen)
+	for p := range h.contents(append(append([]any(nil), input...), map[string]any{"role": "assistant"})) {
+		h.seen[p] = true
+	}
+	for _, v := range input {
+		m, _ := v.(map[string]any)
+		out, _ := m["output"].(string)
+		if strings.HasPrefix(out, "invalid verdict:") && strings.Contains(out, "unread") {
+			h.rejected = true
+		}
+	}
+	if h.sent <= 12 {
+		return answer(call(fmt.Sprint("list", h.sent), "list_files", `{"path":"."}`)), input, nil
+	}
+	h.post++
+	if h.stall {
+		return prose("still considering"), input, nil
+	}
+	if len(h.seen) == len(h.paths) {
+		return submitReview(approve), input, nil
+	}
+	if large && before < len(h.seen) {
+		if len(h.seen) == 172 || len(h.seen) == 187 || (len(h.seen) > 187 && h.post%9 == 0) {
+			h.premature = true
+			return submitReview(approve), input, nil
+		}
+		if len(h.seen) > 187 && h.post%3 == 0 {
+			return prose("reading the supplied evidence"), input, nil
+		}
+	}
+	// Follow just the most recent unread directions. Never search the catalog,
+	// omitted windows, or the fixture's delivered set for the next read.
+	var paths []string
+	for i := len(input) - 1; i >= 0; i-- {
+		m, _ := input[i].(map[string]any)
+		s, _ := m["content"].(string)
+		if s == "" {
+			s, _ = m["output"].(string)
+		}
+		if strings.Contains(s, "Pinned source catalog:") {
+			continue
+		}
+		if strings.Contains(s, "unread") {
+			paths = partHint.FindAllString(s, -1)
+			if len(paths) > 0 {
+				break
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return prose("which parts remain?"), input, nil
+	}
+	var calls []map[string]any
+	limit := min(8, len(paths))
+	for _, mark := range []int{172, 187} {
+		if large && len(h.seen) < mark {
+			limit = min(limit, mark-len(h.seen))
+		}
+	}
+	for i, p := range paths[:limit] {
+		a, _ := json.Marshal(map[string]string{"path": p})
+		calls = append(calls, call(fmt.Sprintf("batch-%d-%d", h.sent, i), "read_file", string(a)))
+	}
+	return answer(calls...), input, nil
+}
+func TestPinnedProgressReplay(t *testing.T) {
+	for _, c := range []struct {
+		n     int
+		stall bool
+	}{{368, false}, {2, false}, {8, false}, {8, true}} {
+		in, base := newReview(t)
+		h := &movingEnv{fakeEnv: base, stall: c.stall, seen: map[string]bool{}}
+		for i := range c.n {
+			h.paths = append(h.paths, fmt.Sprintf(".kogen/local/runs/fixture-run/part-%03d.txt", i))
+			h.lines = append(h.lines, fmt.Sprintf("candidate source line %03d", i))
+		}
+		writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), strings.Join(h.lines, "\n")+"\n")
+		tree, e := in.Candidate.Repo.Tree(in.Candidate.Start, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		in.Candidate.Tree, in.Evidence.Pass.Tree, h.tree = tree, tree, tree
+		if c.n == 368 {
+			in.Number = 3
+		} // fresh review of the green pass after two invalid reviews
+		ctx := context.Background()
+		res, e := (review.Independent{}).Review(ctx, in, h)
+		if errors.Is(e, context.Canceled) && h.paused {
+			in.Checkpoint = &h.saves[len(h.saves)-1]
+			h.continued = true
+			res, e = (review.Independent{}).Resume(ctx, in, h)
+		}
+		reason := ""
+		if e != nil {
+			reason = e.Error()
+			if s, ok := sys.AsError(e); ok {
+				reason = s.Class + "/" + s.Reason
+			}
+		}
+		invalid := ""
+		if res.Invalid != nil {
+			invalid = res.Invalid.Reason
+		}
+		row := map[string]any{"n": c.n, "stall": c.stall, "post": h.post, "covered": len(h.seen), "resets": len(eventsNamed(t, base, "review_window_reset")), "continued": h.continued, "refused": h.premature && h.rejected, "verdict": res.Record.Verdict, "exact": res.Record.Tree == tree, "error": reason, "invalid": invalid}
+		data, _ := json.Marshal(row)
+		f, e := os.OpenFile(os.Getenv("PPR_REPORT"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = fmt.Fprintln(f, string(data))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = f.Close(); e != nil {
+			t.Fatal(e)
+		}
+	}
+}

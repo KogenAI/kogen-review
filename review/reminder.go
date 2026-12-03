@@ -33,6 +33,11 @@ func reminderText(problems, unread []string) string {
 
 const stalledReadNotice = "Required source delivery is stalled. "
 
+// unreadNotice prefixes the non-forcing current unread inventory sent on every post-target
+// request while required parts of this tree remain unread, so the reviewer follows the parts
+// still missing rather than a stale list from an earlier refused submission.
+const unreadNotice = "Required source remains unread. "
+
 func isReadNotice(text string) bool {
-	return strings.HasPrefix(text, reviewBudgetNotice) || strings.HasPrefix(text, stalledReadNotice)
+	return strings.HasPrefix(text, reviewBudgetNotice) || strings.HasPrefix(text, stalledReadNotice) || strings.HasPrefix(text, unreadNotice)
 }

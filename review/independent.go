@@ -176,6 +176,13 @@ type Session struct {
 	// tree right after the call: what a probe a requirement cites is judged by.
 	ProbeRuns      []ProbeRun     `json:"probe_runs,omitempty"`
 	FocusRequested []FocusRequest `json:"focus_requested,omitempty"`
+	// FocusGranted are the focused-check rooms an explicit reopen of an exhausted evidence-only
+	// stop granted, keyed by tree and requirement identity like FocusRequested: a room recorded
+	// for a tree and requirement is never granted again. FocusOpen marks the one open request the
+	// latest grant allows before every request must answer with a verdict; it is cleared once
+	// that request has been answered.
+	FocusGranted []FocusRequest `json:"focus_granted,omitempty"`
+	FocusOpen    bool           `json:"focus_open,omitempty"`
 	// ToolEvidence survives resets and resume, so repeating a tool result on the
 	// same tree is not new diagnosis. ToolProgress describes the last answered turn.
 	ToolEvidence map[string]bool `json:"tool_evidence,omitempty"`
@@ -445,6 +452,29 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		}
 		return Result{Record: record, Repairs: r.sess.RepairRounds}, err
 	}
+	// An explicit native reopen of the exact evidence-only working-budget stop gets one bounded
+	// focused-check room: the saved verdict is changes whose only ground is unmet requirements
+	// with evidence none, the working target was reached, no check ran or was refused, and the
+	// fresh green pass is of the very tree the verdict judged. A room already granted for that
+	// tree and requirement is never granted again, so a repeated resume is restricted at once.
+	var granted []Requirement
+	if !r.external && verdict.Verdict == "changes" && pass.Green && pass.Tree == r.sess.Tree && r.sess.Requests >= reviewWorkingBudget {
+		state, _, err := r.focusState(pass.Tree)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, q := range evidenceOnlyGround(state, verdict.Requirements, verdict.Findings) {
+			if !slices.ContainsFunc(r.sess.FocusGranted, func(f FocusRequest) bool {
+				return f.Tree == pass.Tree && identity(f.Requirement) == identity(q.Requirement)
+			}) {
+				r.sess.FocusGranted = append(r.sess.FocusGranted, FocusRequest{Tree: pass.Tree, Requirement: q.Requirement})
+				granted = append(granted, q)
+			}
+		}
+		if len(granted) > 0 {
+			r.sess.FocusOpen = true
+		}
+	}
 	attempts := append(slices.Clone(r.sess.Attempts), Submitted{
 		Pass: r.pass.N, Tree: r.sess.Tree, Verdict: verdict.Verdict, Findings: verdict.Findings,
 	})
@@ -469,6 +499,14 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		"explanation. Continue the focused diagnosis and repair as needed. Submit changes only with a concrete\n" +
 		"reason you cannot repair the blocker, or approve after resolving it;\n" +
 		"edits still require ordinary external exact verification before commit.\n"
+	if len(granted) > 0 {
+		var room strings.Builder
+		room.WriteString("The working target is reached, but this reopen allows one focused check before your decision: the next request may run one focused shell check of the unresolved requirement on the current tree; cite its exact command in your verdict. After it, every request must answer with a verdict:\n")
+		for _, q := range granted {
+			room.WriteString("- " + q.Requirement + "\n")
+		}
+		feedback += room.String()
+	}
 	delivery, _, err := deliverySection(r.in.Candidate, r.seenTree(), pass.Tree)
 	if err != nil {
 		return Result{}, err
@@ -479,7 +517,7 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		r.sess.GreenTree = pass.Tree
 	}
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -495,6 +533,13 @@ func (r *run) seenTree() string {
 }
 
 // greenTree is the latest green tree the review holds: the most recent green pass's tree.
+// reopenBounded reports whether a focused-check room was granted for the tree the reviewer
+// holds: after its one open request, every request of this reopen must answer with a verdict.
+func (r *run) reopenBounded() bool {
+	tree := r.seenTree()
+	return slices.ContainsFunc(r.sess.FocusGranted, func(g FocusRequest) bool { return g.Tree == tree })
+}
+
 func (r *run) greenTree() string {
 	if r.sess.GreenTree != "" {
 		return r.sess.GreenTree
@@ -704,7 +749,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	}
 	r.pass = final
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -839,6 +884,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 	env := r.env
 	for {
 		afterTarget := r.sess.Requests >= reviewWorkingBudget
+		focusOpen := r.sess.FocusOpen
 		r.sess.Requests++
 		if err := r.save(route.StageReview); err != nil {
 			return Verdict{}, err
@@ -861,10 +907,35 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		required := r.sess.Remind || stalledRead
 		if stalledRead {
 			notice = stalledReadNotice + reminderText(nil, projected)
+		} else if afterTarget && len(projected) > 0 {
+			// While required parts of this tree remain unread, every post-target request carries
+			// the current unread inventory (a non-forcing notice), recomputed after delivery, so
+			// the reviewer reads the parts still missing rather than a stale earlier list.
+			notice = unreadNotice + reminderText(nil, projected)
+		}
+		// A reopened evidence-only stop gets one open request (its granted focused check); after
+		// it every request must answer with a verdict. A repeated resume of the same granted tree
+		// is restricted at once. Request count alone never forces a tool choice.
+		reopenForce := ""
+		if focusOpen {
+			required, force, notice = false, "", ""
+			if afterTarget && len(projected) > 0 {
+				notice = unreadNotice + reminderText(nil, projected)
+			}
+		} else if r.reopenBounded() {
+			required = true
+			if provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
+				reopenForce = SubmitReviewTool
+			} else {
+				notice = reviewBudgetNotice + reminderText(nil, nil)
+			}
 		}
 		r.sess.Input = budgetNotice(r.sess.Input, notice)
 		if required {
 			tool := reminderTool(projected)
+			if reopenForce != "" {
+				tool = reopenForce
+			}
 			mode := "text_fallback"
 			if provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
 				mode = "api_forced"
@@ -910,7 +981,20 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			}
 			env.Event(event)
 			env.Progress(progress)
-			required = r.sess.Remind || notice != ""
+			required = r.sess.Remind || (notice != "" && !strings.HasPrefix(notice, unreadNotice))
+			if focusOpen {
+				required, force = false, ""
+				if len(r.sess.ResetUnread) > 0 {
+					notice = unreadNotice + reminderText(nil, r.sess.ResetUnread)
+				}
+			} else if r.reopenBounded() {
+				required = true
+				if provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
+					force = SubmitReviewTool
+				} else {
+					notice = reviewBudgetNotice + reminderText(nil, nil)
+				}
+			}
 			before = r.sess.ResetUnread
 			resp, active, err = send()
 		}
@@ -919,6 +1003,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		}
 		// The reminder request is over: ordinary tool choice again.
 		r.sess.Remind = false
+		// The granted reopen's one open request has been answered.
+		r.sess.FocusOpen = false
 		r.sess.Usage = r.sess.Usage.Plus(ResponseTokens(r.sess.Role, resp))
 		if err := env.Track(); err != nil {
 			return Verdict{}, err

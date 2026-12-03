@@ -1,0 +1,110 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/route"
+	"github.com/KogenAI/kogen-executor/core"
+	"github.com/KogenAI/kogen-loop/provider"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-review/review"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// The saved review is an evidence-only stop: its changes verdict has requirement R1 with no
+// evidence, 14 requests were made and the one focused request was already answered.
+func reopenSaved() review.Session {
+	return review.Session{
+		Role: reviewRole, Usage: core.ZeroTokens(),
+		Input: []any{map[string]any{"role": "user", "content": "prior"}},
+		Seen:  greenTree, Tree: greenTree, Requests: 14, Rejected: 1,
+		Verdict: &review.Verdict{Verdict: "changes",
+			Findings:     []map[string]any{{"path": "app.txt", "line": 1, "severity": "blocking", "message": "R1 is unverified"}},
+			Requirements: []review.Requirement{{Requirement: "R1", Evidence: "none", Met: false}}},
+		Listed:         []string{"R1"},
+		FocusRequested: []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}},
+	}
+}
+
+func reopenRow(name string, h *fakeEnv, res review.Result, err error, f func(map[string]any)) {
+	var modes []string
+	for _, r := range h.requests {
+		if r.ForceTool != "" {
+			modes = append(modes, "restricted")
+		} else {
+			modes = append(modes, "open")
+		}
+	}
+	ending := ""
+	if err != nil {
+		ending = err.Error()
+		var s *sys.Error
+		if errors.As(err, &s) {
+			ending = s.Class + "/" + s.Reason
+		}
+	}
+	row := map[string]any{"case": name, "requests": modes, "verdict": res.Record.Verdict, "ending": ending}
+	if f != nil {
+		f(row)
+	}
+	data, _ := json.Marshal(row)
+	file, e := os.OpenFile(os.Getenv("PPR_REPORT"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if e != nil {
+		panic(e)
+	}
+	fmt.Fprintln(file, string(data))
+	file.Close()
+}
+
+func TestPreserveProgressReopen(t *testing.T) {
+	const approved = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"cat app.txt","met":true}]}`
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified: the required service is unavailable in this checkout"}],"cannot_repair":"the required service is unavailable in this checkout","requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
+	resume := func(h *fakeEnv, in review.Input, saved *review.Checkpoint, answers ...*provider.Response) (review.Result, error) {
+		pass := greenPass()
+		if saved == nil {
+			raw, err := reopenSaved().Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
+		}
+		in.Checkpoint = saved
+		h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
+		h.answers = answers
+		h.requests = nil
+		return review.Independent{}.Resume(context.Background(), in, h)
+	}
+	// One check, then the verdict.
+	in, h := newReview(t)
+	res, err := resume(h, in, nil, shellCall("cat app.txt"), submitReview(approved))
+	reopenRow("reopen-once", h, res, err, nil)
+	// The same saved state reopened again after its one check was spent, twice.
+	in, h = newReview(t)
+	res, err = resume(h, in, nil, submitReview(objection))
+	reopenRow("first-resume", h, res, err, nil)
+	last := h.saves[len(h.saves)-1]
+	res, err = resume(h, in, &last, submitReview(objection))
+	reopenRow("repeat-resume", h, res, err, nil)
+	// A bare changes submission is repaired, not accepted; the concrete boundary is accepted.
+	in, h = newReview(t)
+	h.answers = []*provider.Response{
+		submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"app.txt is protected by the approved baseline"}]}`),
+		submitReview(`{"verdict":"changes","cannot_repair":"app.txt is protected by the approved baseline","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"app.txt is protected by the approved baseline"}]}`),
+	}
+	res, err = review.Independent{}.Review(context.Background(), in, h)
+	reopenRow("boundary", h, res, err, func(row map[string]any) {
+		last := h.saves[len(h.saves)-1]
+		s, e := review.DecodeSession(last.Session)
+		if e != nil {
+			panic(e)
+		}
+		if s.Verdict != nil {
+			row["reason"] = s.Verdict.CannotRepair
+		}
+	})
+}

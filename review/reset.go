@@ -148,15 +148,19 @@ func (r *run) reset(refused error, force *string, notice *string, lostDelivery b
 		unread = keepIn(unread, r.sess.ResetUnread)
 	}
 
-	// The refused request did not deliver pending reads. Restore read guidance
-	// if a pending delivery was lost or a stalled delivery remains stalled.
-	wasStalled := *notice != ""
+	// The refused request did not deliver pending reads. Keep the current unread inventory
+	// whenever required parts remain (recomputed after the reset); a lost or stalled delivery
+	// keeps the forcing stalled-read notice, otherwise the inventory is a non-forcing notice.
+	wasStalled := strings.HasPrefix(*notice, stalledReadNotice)
 	*notice = ""
-	if len(unread) > 0 && (wasStalled || lostDelivery) {
+	stall := len(unread) > 0 && (wasStalled || lostDelivery)
+	if stall {
 		*notice = stalledReadNotice + reminderText(nil, unread)
+	} else if len(unread) > 0 && r.sess.Requests > reviewWorkingBudget {
+		*notice = unreadNotice + reminderText(nil, unread)
 	}
 	*force = ""
-	if (r.sess.Remind || *notice != "") && provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
+	if (r.sess.Remind || stall) && provider.SupportsToolChoice(ProviderRole(r.sess.Role)) {
 		*force = reminderTool(unread)
 	}
 

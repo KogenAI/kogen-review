@@ -1086,9 +1086,10 @@ func evidenceOnlyStopSession() review.Session {
 	}
 }
 
-// The reopened review may follow up on its first focused check rather than
-// being forced to submit immediately, while keeping checkpoint custody.
-func TestReopenExhaustedEvidenceOnlyStopCanContinueFocusedWork(t *testing.T) {
+// The reopened evidence-only stop gets exactly one open focused check, then every
+// request must answer with a verdict; the grant is recorded in the saved session so a
+// repeated resume of the same tree and requirement is restricted at once.
+func TestReopenExhaustedEvidenceOnlyStopGetsOneFocusedCheck(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
 	pass := greenPass()
@@ -1099,16 +1100,15 @@ func TestReopenExhaustedEvidenceOnlyStopCanContinueFocusedWork(t *testing.T) {
 	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
 	h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
 	const approved = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"cat app.txt","met":true}]}`
-	h.answers = []*provider.Response{shellCall("cat app.txt"), shellCall("wc -l app.txt"), submitReview(approved)}
+	h.answers = []*provider.Response{shellCall("cat app.txt"), submitReview(approved)}
 	res, err := review.Independent{}.Resume(context.Background(), in, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	eq(t, "reopen verdict", res.Record.Verdict, "approve")
-	eq(t, "reopen requests", len(h.requests), 3)
-	for _, r := range h.requests {
-		eq(t, "reopen tool choice", r.ForceTool, "")
-	}
+	eq(t, "reopen requests", len(h.requests), 2)
+	eq(t, "first request open", h.requests[0].ForceTool, "")
+	eq(t, "second request verdict-only", h.requests[1].ForceTool, "submit_review")
 	if !strings.Contains(fmt.Sprint(h.requests[0].Input), "R1 is unverified") || !strings.Contains(fmt.Sprint(h.requests[0].Input), "Fresh verification") {
 		t.Fatal("reopen feedback lost the saved blocker or fresh verification")
 	}
@@ -1116,9 +1116,27 @@ func TestReopenExhaustedEvidenceOnlyStopCanContinueFocusedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eq(t, "reopen requests kept", s.Requests, 17)
+	eq(t, "reopen requests kept", s.Requests, 16)
 	eq(t, "reopen rejected kept", s.Rejected, 1)
 	deepEq(t, "reopen diagnosis kept", s.FocusRequested, evidenceOnlyStopSession().FocusRequested)
+	deepEq(t, "reopen grant recorded", s.FocusGranted, []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}})
+
+	// A repeated resume of the same saved evidence is restricted at once: no second open check.
+	in2, h2 := newReview(t)
+	repeat := evidenceOnlyStopSession()
+	repeat.FocusGranted = []review.FocusRequest{{Tree: greenTree, Requirement: "R1"}}
+	raw2, err := repeat.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in2.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw2}
+	h2.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: greenTree}}
+	const objection = `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"R1 is unverified: the required service is unavailable in this checkout"}],"cannot_repair":"the required service is unavailable in this checkout","requirements":[{"requirement":"R1","evidence":"none","ref":"","met":false}]}`
+	h2.answers = []*provider.Response{submitReview(objection)}
+	_, err = review.Independent{}.Resume(context.Background(), in2, h2)
+	wantError(t, "repeat stop", err, "candidate", "review_blocked")
+	eq(t, "repeat requests", len(h2.requests), 1)
+	eq(t, "repeat restricted at once", h2.requests[0].ForceTool, "submit_review")
 }
 
 // External Review keeps its original findings-only submission contract.
