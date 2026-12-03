@@ -154,7 +154,10 @@ type Session struct {
 	// and to distinguish the first unread working-budget turn from a stall.
 	// Reopened marks the reopened conversation of a blocked review. All of them
 	// travel with the checkpoint, so an interruption or a working-window reset keeps them.
-	Rejected       int  `json:"rejected_verdicts,omitempty"`
+	Rejected int `json:"rejected_verdicts,omitempty"`
+	// RejectedBase is the lifetime count at the last explicit blocked-review reopen.
+	// It persists across interruptions so only the reopen grants a fresh retry.
+	RejectedBase   int  `json:"rejected_verdicts_base,omitempty"`
 	NoTool         int  `json:"no_tool_reminders,omitempty"`
 	Restored       bool `json:"no_tool_restored,omitempty"`
 	ProseTurns     int  `json:"prose_turns,omitempty"`
@@ -517,7 +520,7 @@ func (r *run) retry(ctx context.Context) (Result, error) {
 		r.sess.GreenTree = pass.Tree
 	}
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, RejectedBase: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: true, Repaired: r.sess.Repaired, Seen: pass.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -749,7 +752,7 @@ func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res R
 	}
 	r.pass = final
 	r.sess = Session{
-		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
+		Role: r.sess.Role, Usage: r.sess.Usage, Requests: r.sess.Requests, Attempts: attempts, Rejected: r.sess.Rejected, RejectedBase: r.sess.RejectedBase, NoTool: r.sess.NoTool, Restored: r.sess.Restored, ProseTurns: r.sess.ProseTurns, ForcedRequests: r.sess.ForcedRequests, ForcedAnswered: r.sess.ForcedAnswered, Reopened: r.sess.Reopened, Repaired: true, Seen: final.Tree, Refreshed: r.sess.Refreshed, GreenTree: r.sess.GreenTree, Probes: r.sess.Probes, ProbeRuns: r.sess.ProbeRuns, Listed: r.sess.Listed, FocusRequested: r.sess.FocusRequested, FocusGranted: r.sess.FocusGranted, FocusOpen: r.sess.FocusOpen, ToolEvidence: r.sess.ToolEvidence, ToolProgress: r.sess.ToolProgress, PendingRead: r.sess.PendingRead, PrevUnread: r.sess.PrevUnread, RepairRounds: r.sess.RepairRounds, FailureIdentities: r.sess.FailureIdentities, FailureStreak: r.sess.FailureStreak,
 		Windows: r.sess.Windows, ResetUnread: r.sess.ResetUnread, Blockers: r.sess.Blockers, WallMS: r.sess.WallMS, StudioRules: r.sess.StudioRules,
 		Input: slices.Concat(r.sess.Input, []any{map[string]any{"role": "user", "content": feedback}}),
 	}
@@ -1260,7 +1263,7 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			r.sess.Remind = true
 			r.allowance("no_tool_turn", nil)
 		case problems != nil:
-			if r.sess.Rejected >= 1 {
+			if r.sess.Rejected-r.sess.RejectedBase >= 1 {
 				r.rejectedLine(problems)
 				stop := r.invalidStop(problems, "rejected_verdict_exhausted", false)
 				if stalled || waiting {

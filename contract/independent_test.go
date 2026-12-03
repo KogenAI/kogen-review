@@ -1153,3 +1153,45 @@ func TestExternalEvidenceOnlyVerdictDoesNotRequireNativeRepairBoundary(t *testin
 	}
 	deepEq(t, "external no focus request", s.FocusRequested, []review.FocusRequest(nil))
 }
+
+// A blocked review gets one new invalid-verdict correction on explicit reopen, while
+// retaining its lifetime count. An interruption does not grant another allowance.
+func TestReopenGetsOneVerdictCorrectionWithoutLosingHistory(t *testing.T) {
+	in, h := newReview(t)
+	pass := greenPass()
+	blocked := review.Verdict{Verdict: "changes", Findings: []map[string]any{{"path": "app.txt", "line": 1, "severity": "blocking", "message": "The required correction is in app.txt, which is protected by the approved baseline."}}}
+	raw, err := (review.Session{Role: reviewRole, Usage: core.ZeroTokens(), Input: []any{map[string]any{"role": "user", "content": "prior"}}, Seen: greenTree, Tree: greenTree, Verdict: &blocked, Rejected: 1}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Checkpoint = &review.Checkpoint{Stage: route.StageReviewVerify, Pass: &pass, Base: &pass, Session: raw}
+	h.verifies = []verify.Pass{{N: 2, Tree: greenTree, Green: true}}
+	invalid := `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}]}`
+	valid := `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`
+	h.answers = []*provider.Response{submitReview(invalid), submitReview(valid)}
+	res, err := review.Independent{}.Resume(context.Background(), in, h)
+	wantError(t, "reopen preserves blocker", err, "candidate", "review_blocked")
+	eq(t, "reopen verdict", res.Record.Verdict, "changes")
+	eq(t, "reopen requests", len(h.requests), 2)
+	s, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "lifetime rejected", s.Rejected, 2)
+	eq(t, "reopen baseline", s.RejectedBase, 1)
+
+	// Continuing the checkpoint of the reopened conversation cannot reset its allowance.
+	in2, h2 := newReview(t)
+	s.Verdict = nil
+	raw, err = s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in2.Checkpoint = &review.Checkpoint{Stage: route.StageReview, Pass: &pass, Base: &pass, Session: raw}
+	h2.answers = []*provider.Response{submitReview(invalid)}
+	_, err = review.Independent{}.Resume(context.Background(), in2, h2)
+	if err == nil {
+		t.Fatal("interrupted reopen unexpectedly got another verdict retry")
+	}
+	eq(t, "interrupted reopen requests", len(h2.requests), 1)
+}
