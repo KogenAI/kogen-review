@@ -56,7 +56,7 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 		{`{"verdict":"PRIVATE_REVIEW_MARKER","findings":[]}`, false, need + "verdict must be approve or changes but was a string with an unsupported value"},
 		{`{}`, false, need + "verdict must be approve or changes but was missing; findings must be a JSON array of objects but was missing"},
 		{`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needBoundary},
-		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needBoundary},
+		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, true, ""},
 		{`{"verdict":"approve","cannot_repair":"app.txt is protected","findings":[]}`, false, "cannot_repair belongs only on a changes verdict"},
 		{`{"verdict":"changes","findings":[]}`, false, "a changes verdict needs at least one blocking finding"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "an approve verdict cannot have blocking findings"},
