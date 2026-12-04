@@ -236,28 +236,39 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 	withOutput := func(id, command, output string) []any {
 		return append(call(id, command), map[string]any{"type": "function_call_output", "call_id": id, "output": output})
 	}
+	// Locked copy declarations of the approved Intent and the exact rendered observation of R1.
+	const declR1 = `{"requirement":"R1","surface":"app dialog","copy":"Save","role":"button","name":"Save"}`
+	const declR2 = `{"requirement":"R2","surface":"list row","copy":"Delete","role":"button","name":"Delete"}`
+	const renderedR1 = `{"surface":"app dialog","copy":"Save","role":"button","name":"Save"}`
+	lockIntent := func(decls ...string) string {
+		return "# Fixture intent\n\n```kogen-locked-copy\n[" + strings.Join(decls, ",") + "]\n```\n"
+	}
 	for _, tc := range []struct {
 		name       string
 		acceptance *verify.Acceptance
 		tree       string // "": the current tree, "other": another
+		intent     string // "": the fixture Intent, without a locked copy declaration
 		args       string
 		input      []any
 		problems   []string // nil accepts
 	}{
-		{"not run", nil, "", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; ` + suffix}},
-		{"another tree", acceptance(scenario("S", "passed")), "other", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance "S", whose result is of tree $PASS, not of the current tree $CURRENT: an earlier result is history and does not establish the requirement on the current tree; ` + suffix}},
-		{"no scenario cited", acceptance(scenario("S", "passed")), "", approve("acceptance", "other"), nil, []string{`requirement "R1" cites acceptance "other", which names no scenario of the acceptance result: name the scenario that exercises the requirement, or ` + suffix}},
-		{"cited by step text", acceptance(scenario("S", "passed")), "", approve("acceptance", "step of S"), nil, nil},
-		{"failed", acceptance(scenario("S", "passed"), scenario("T", "failed")), "", approve("acceptance", "S and T"), nil, []string{`requirement "R1" cites acceptance scenario "T", which failed on the current tree: the observed result contradicts met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
-		{"skipped", acceptance(scenario("S", "skipped")), "", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance scenario "S", whose result on the current tree is skipped, not passed: ` + suffix}},
-		{"passed", acceptance(scenario("S", "passed")), "", approve("acceptance", "S"), nil, nil},
-		{"probe naming nothing", nil, "", approve("probe", "echo ok"), withOutput("c1", "echo ok", "exit status: 0\nok"), []string{`requirement "R1" cites probe "echo ok", which names no file or directory of the current tree: a probe is evidence only when it exercises the candidate; run a focused probe of the requirement with shell on the current tree and cite its exact command`}},
-		{"probe that failed", nil, "", approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 1\n"), []string{`requirement "R1" cites probe "cat app.txt", whose latest run in this review did not succeed (exit status 1): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
-		{"probe without output", nil, "", approve("probe", "cat app.txt"), call("c1", "cat app.txt"), []string{`requirement "R1" cites probe "cat app.txt", whose latest run in this review did not succeed (no exit status): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
-		{"probe that succeeded", nil, "", approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), nil},
-		{"probe naming a directory", nil, "", approve("probe", "ls ./.kogen/..."), withOutput("c1", "ls ./.kogen/...", "exit status: 0\n"), nil},
-		{"the latest run counts", nil, "", approve("probe", "cat app.txt"), append(withOutput("c1", "cat app.txt", "exit status: 1\n"), withOutput("c2", "cat app.txt", "exit status: 0\n")...), nil},
-		{"test entry", nil, "", approve("test", "TestX"), nil, nil},
+		{"not run", nil, "", "", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; ` + suffix}},
+		{"another tree", acceptance(scenario("S", "passed")), "other", "", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance "S", whose result is of tree $PASS, not of the current tree $CURRENT: an earlier result is history and does not establish the requirement on the current tree; ` + suffix}},
+		{"no scenario cited", acceptance(scenario("S", "passed")), "", "", approve("acceptance", "other"), nil, []string{`requirement "R1" cites acceptance "other", which names no scenario of the acceptance result: name the scenario that exercises the requirement, or ` + suffix}},
+		{"cited by step text", acceptance(scenario("S", "passed")), "", "", approve("acceptance", "step of S"), nil, nil},
+		{"failed", acceptance(scenario("S", "passed"), scenario("T", "failed")), "", "", approve("acceptance", "S and T"), nil, []string{`requirement "R1" cites acceptance scenario "T", which failed on the current tree: the observed result contradicts met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
+		{"skipped", acceptance(scenario("S", "skipped")), "", "", approve("acceptance", "S"), nil, []string{`requirement "R1" cites acceptance scenario "S", whose result on the current tree is skipped, not passed: ` + suffix}},
+		{"passed", acceptance(scenario("S", "passed")), "", "", approve("acceptance", "S"), nil, nil},
+		{"probe naming nothing", nil, "", "", approve("probe", "echo ok"), withOutput("c1", "echo ok", "exit status: 0\nok"), []string{`requirement "R1" cites probe "echo ok", which names no file or directory of the current tree: a probe is evidence only when it exercises the candidate; run a focused probe of the requirement with shell on the current tree and cite its exact command`}},
+		{"probe that failed", nil, "", "", approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 1\n"), []string{`requirement "R1" cites probe "cat app.txt", whose latest run in this review did not succeed (exit status 1): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
+		{"probe without output", nil, "", "", approve("probe", "cat app.txt"), call("c1", "cat app.txt"), []string{`requirement "R1" cites probe "cat app.txt", whose latest run in this review did not succeed (no exit status): a probe that did not succeed does not show the requirement met; repair the candidate, or submit changes with a blocking finding that quotes the requirement`}},
+		{"probe that succeeded", nil, "", "", approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), nil},
+		{"probe naming a directory", nil, "", "", approve("probe", "ls ./.kogen/..."), withOutput("c1", "ls ./.kogen/...", "exit status: 0\n"), nil},
+		{"the latest run counts", nil, "", "", approve("probe", "cat app.txt"), append(withOutput("c1", "cat app.txt", "exit status: 1\n"), withOutput("c2", "cat app.txt", "exit status: 0\n")...), nil},
+		{"test entry", nil, "", "", approve("test", "TestX"), nil, nil},
+		{"locked copy row omitted", nil, "", lockIntent(declR1, declR2), `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"test","ref":"t","met":true,"rendered":` + renderedR1 + `}]}`, nil, []string{lockedMissing("R2", "list row")}},
+		{"locked copy rendered on probe", nil, "", lockIntent(declR1), `{"verdict":"approve","findings":[],"requirements":[{"requirement":" r1 ","evidence":"probe","ref":"cat app.txt","met":true,"rendered":` + renderedR1 + `}]}`, withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), nil},
+		{"locked copy probe without rendered", nil, "", lockIntent(declR1), approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), []string{lockedRendered("R1", "app dialog")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,6 +276,9 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 			in.Evidence.Pass.Acceptance = tc.acceptance
 			if tc.tree != "" {
 				in.Evidence.Pass.Tree = otherTree
+			}
+			if tc.intent != "" {
+				in.Intent.Text = tc.intent
 			}
 			verdict, problems, err := review.Validate(in, h, decodeArgs(t, tc.args), tc.input)
 			if err != nil {
@@ -284,6 +298,34 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 	if err != nil || verdict == nil || problems != nil {
 		t.Errorf("validate-evidence: a changes verdict was judged against the evidence: %v %v", problems, err)
 	}
+
+	// The extension is ignored on ordinary rows, including alongside a locked row.
+	in, h = newReview(t)
+	in.Intent.Text = lockIntent(declR1)
+	verdict, problems, err = review.Validate(in, h, decodeArgs(t, `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"test","ref":"t","met":true,"rendered":`+renderedR1+`},{"requirement":"ordinary","evidence":"test","ref":"t","met":true,"rendered":{"copy":"irrelevant"}}]}`), nil)
+	if err != nil || verdict == nil || problems != nil || verdict.Requirements[1].Rendered != nil {
+		t.Fatalf("ordinary rendered extension must be ignored: %v %v %v", verdict, problems, err)
+	}
+
+	// The accepted locked row retains its rendered observation with its citation.
+	in, h = newReview(t)
+	in.Intent.Text = lockIntent(declR1)
+	verdict, problems, err = review.Validate(in, h, decodeArgs(t, `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"probe","ref":"cat app.txt","met":true,"rendered":`+renderedR1+`}]}`), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"))
+	if err != nil || verdict == nil || problems != nil {
+		t.Fatalf("validate-evidence locked retention: not accepted: %v %v", problems, err)
+	}
+	deepEq(t, "validate-evidence locked retained rendered", verdict.Requirements[0].Rendered, map[string]any{"surface": "app dialog", "copy": "Save", "role": "button", "name": "Save"})
+}
+
+// lockedMissing is the problem of a locked copy obligation with no requirements row.
+func lockedMissing(req, surface string) string {
+	return `requirement "` + req + `" is a locked copy obligation of the approved Intent and has no requirements row: add a row for it with eligible evidence, recording in rendered the surface, visible copy, accessible role and accessible name observed at "` + surface + `"`
+}
+
+// lockedRendered is the problem of a locked copy row whose rendered observation is incomplete
+// or does not match the declaration exactly.
+func lockedRendered(req, surface string) string {
+	return `requirement "` + req + `" is a locked copy obligation of the approved Intent: its requirements row must record in rendered the surface, visible copy, accessible role and accessible name observed at "` + surface + `" together, exactly as strings; observe the candidate at that surface and record what the cited evidence shows, not the approved expectations`
 }
 
 // Recorded references use retained observations, not tokens found in conversation text.

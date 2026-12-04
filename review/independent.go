@@ -91,6 +91,10 @@ type Requirement struct {
 	Evidence    string `json:"evidence"`
 	Ref         string `json:"ref"`
 	Met         bool   `json:"met"`
+	// Rendered is the rendered observation the row records (nil when it records none): the
+	// observed surface, visible copy, accessible role and accessible name. It is kept as
+	// submitted; only a locked copy obligation of the approved Intent is judged by it.
+	Rendered map[string]any `json:"rendered,omitempty"`
 }
 
 // ProbeRun is one shell call of a review: its command, the exit status the shell tool reported
@@ -1651,11 +1655,14 @@ const requirementSuffix = "cite a probe you ran with shell on the current tree t
 // run of whitespace as one space and letter case ignored: entries are grouped by identity and
 // merged into one stored requirement (the first spelling the review listed is the stored text);
 // met false wins, the stored evidence and ref are those of an unmet entry, and the quote check
-// matches under the same identity.
+// matches under the same identity. An approval also carries, for every locked copy obligation
+// the approved Intent declares (a kogen-locked-copy block), a row of its identity whose rendered
+// observation records the declared surface, copy, role and name exactly as strings; the retained
+// row keeps the first submitted rendered object whole, never facts combined across rows.
 func (r *run) requirements(args map[string]any, verdict string, findings []map[string]any, input []any) ([]Requirement, []string, error) {
 	raw, present := args["requirements"]
 	if !present || raw == nil {
-		return nil, missing(verdict, r.sess.Listed, nil), nil
+		return nil, append(missing(verdict, r.sess.Listed, nil), lockedCopyProblems(verdict, r.in.Intent.Text, nil)...), nil
 	}
 	shape := []string{"requirements must be a JSON array of objects with requirement (a non-empty string), evidence (test, acceptance, probe or none), ref (a string, non-empty unless evidence is none) and met (a boolean)"}
 	list, ok := raw.([]any)
@@ -1663,6 +1670,7 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 		return nil, shape, nil
 	}
 	var out []Requirement
+	locks := lockedCopyDeclarations(r.in.Intent.Text)
 	for _, item := range list {
 		m, _ := item.(map[string]any)
 		text, textOK := m["requirement"].(string)
@@ -1673,7 +1681,14 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 		if m == nil || !textOK || text == "" || !known || !refOK || (ref == "" && evidence != "none") || !metOK {
 			return nil, shape, nil
 		}
-		out = append(out, Requirement{Requirement: text, Evidence: evidence, Ref: ref, Met: met})
+		var rendered map[string]any
+		for _, lock := range locks {
+			if identity(lock.Requirement) == identity(text) {
+				rendered, _ = m["rendered"].(map[string]any)
+				break
+			}
+		}
+		out = append(out, Requirement{Requirement: text, Evidence: evidence, Ref: ref, Met: met, Rendered: rendered})
 	}
 	listed := r.sess.Listed
 	var groups []Requirement
@@ -1687,14 +1702,14 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 				text = listed[at]
 			}
 			index[id] = len(groups)
-			groups = append(groups, Requirement{Requirement: text, Evidence: q.Evidence, Ref: q.Ref, Met: q.Met})
+			groups = append(groups, Requirement{Requirement: text, Evidence: q.Evidence, Ref: q.Ref, Met: q.Met, Rendered: q.Rendered})
 			continue
 		}
 		// A requirement listed more than once is merged into one stored requirement: met false
 		// wins, and the stored evidence and ref are those of the first unmet entry.
 		if g := &groups[i]; !q.Met {
 			if g.Met {
-				g.Evidence, g.Ref = q.Evidence, q.Ref
+				g.Evidence, g.Ref, g.Rendered = q.Evidence, q.Ref, q.Rendered
 			}
 			g.Met = false
 		}
@@ -1728,7 +1743,7 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 			}
 		}
 	}
-	return groups, append(problems, missing(verdict, listed, index)...), nil
+	return groups, append(append(problems, missing(verdict, listed, index)...), lockedCopyProblems(verdict, r.in.Intent.Text, groups)...), nil
 }
 
 // identity is what makes two requirement texts the same requirement: the text without leading and

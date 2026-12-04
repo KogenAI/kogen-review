@@ -199,6 +199,28 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 	}
 	eq(t, "external-acceptance feedback", x.inputs[1].Feedback,
 		`Not a valid verdict: requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run. Submit a corrected structured verdict.`)
+
+	// The locked copy check applies to the external path too: a green acceptance row without
+	// rendered facts is refused naming the obligation, and the corrected row recording the exact
+	// rendered facts is accepted and retained with its citation.
+	in, h = newReview(t)
+	in.Intent.Text = "# Fixture intent\n\n```kogen-locked-copy\n[{\"requirement\":\"R1\",\"surface\":\"app dialog\",\"copy\":\"Save\",\"role\":\"button\",\"name\":\"Save\"}]\n```\n"
+	in.Evidence.Pass.Acceptance = &verify.Acceptance{Scenarios: []verify.ScenarioResult{{Name: "S", Status: "passed"}}}
+	const rendered = `{"surface":"app dialog","copy":"Save","role":"button","name":"Save"}`
+	x = &fakeExecutor{t: t, results: []executor.RoundResult{
+		structured(`{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"acceptance","ref":"S","met":true}]}`),
+		structured(`{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"acceptance","ref":"S","met":true,"rendered":` + rendered + `}]}`)}}
+	ap, err = review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "external-locked verdict", ap.Record.Verdict, "approve")
+	eq(t, "external-locked feedback", x.inputs[1].Feedback,
+		"Not a valid verdict: "+lockedRendered("R1", "app dialog")+". Submit a corrected structured verdict.")
+	reqs, _ = readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))["requirements"].([]any)
+	eq(t, "external-locked record rows", len(reqs), 1)
+	deepEq(t, "external-locked retained rendered", reqs[0].(map[string]any)["rendered"],
+		map[string]any{"surface": "app dialog", "copy": "Save", "role": "button", "name": "Save"})
 }
 
 // TestExternalRepairFeedbackListsRequirements pins that the executor's feedback after the

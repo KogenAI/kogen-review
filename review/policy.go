@@ -140,6 +140,17 @@ func submitReviewDef() map[string]any {
 							"evidence":    map[string]any{"type": "string", "enum": []any{"test", "acceptance", "probe", "none"}},
 							"ref":         str(),
 							"met":         map[string]any{"type": "boolean"},
+							"rendered": map[string]any{
+								"type":        "object",
+								"description": "Rendered observation for a locked copy obligation declared in the approved Intent's kogen-locked-copy block: required on that obligation's row, recording what the cited evidence shows at the declared surface, exactly as strings, not the approved expectations. Ignored on other rows.",
+								"properties": map[string]any{
+									"surface": map[string]any{"type": "string", "description": "The observed surface, as the declaration names it."},
+									"copy":    map[string]any{"type": "string", "description": "The exact visible copy observed."},
+									"role":    map[string]any{"type": "string", "description": "The accessible role observed."},
+									"name":    map[string]any{"type": "string", "description": "The accessible name observed."},
+								},
+								"required": []any{"surface", "copy", "role", "name"},
+							},
 						},
 						"required": []any{"requirement", "evidence", "ref", "met"},
 					},

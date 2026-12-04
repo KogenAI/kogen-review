@@ -294,6 +294,10 @@ func MaterialOf(in Input) (MaterialSet, error) {
 		"Project checks: " + strings.Join(checks, "; ") + ".\n" +
 		"Acceptance: " + acceptanceRun + ".\n\n"
 
+	if len(lockedCopyDeclarations(in.Intent.Text)) > 0 {
+		authority += "For each explicit kogen-locked-copy obligation, observe the candidate at the specified surface and record what the cited evidence shows, not the approved expectations. Include its requirement row with the observed surface, exact visible copy, accessible role and accessible name together in rendered (surface, copy, role, name).\n\n"
+	}
+
 	results := pass.Results()
 	sharedLine, err := sharedTestSupportLine(repo, c.Start, pass.Tree, catalog)
 	if err != nil {

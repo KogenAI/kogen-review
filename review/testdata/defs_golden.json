@@ -62,6 +62,34 @@
               "ref": {
                 "type": "string"
               },
+              "rendered": {
+                "description": "Rendered observation for a locked copy obligation declared in the approved Intent's kogen-locked-copy block: required on that obligation's row, recording what the cited evidence shows at the declared surface, exactly as strings, not the approved expectations. Ignored on other rows.",
+                "properties": {
+                  "copy": {
+                    "description": "The exact visible copy observed.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "The accessible name observed.",
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "The accessible role observed.",
+                    "type": "string"
+                  },
+                  "surface": {
+                    "description": "The observed surface, as the declaration names it.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "surface",
+                  "copy",
+                  "role",
+                  "name"
+                ],
+                "type": "object"
+              },
               "requirement": {
                 "type": "string"
               }
