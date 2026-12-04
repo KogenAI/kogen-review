@@ -120,6 +120,29 @@ func TestExternalReviewCorrectsAnInvalidVerdictOnce(t *testing.T) {
 	eq(t, "external-invalid reason", res.Invalid.Reason, "rejected_verdict_exhausted")
 }
 
+// TestExternalReviewStopsAtTheRoundLimit pins the retry boundary after a rejected verdict:
+// with maxRounds 1 the first round's invalid verdict sets up the correction, but no second
+// round is permitted, so the review returns executor.RoundLimit(1) after exactly one round.
+// The fake executor holds a second scripted result so an extra invocation is detected by its
+// recorded inputs, not by exhausting its replies, and the account charges only the round that
+// ran (item external-round-limit; ev-959b3006).
+func TestExternalReviewStopsAtTheRoundLimit(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	const maxRounds = 1
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(`{"verdict":"maybe","findings":[]}`), structured(`{"verdict":"maybe","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), maxRounds).Review(context.Background(), in, h)
+	want := executor.RoundLimit(maxRounds)
+	e := wantError(t, "external-round-limit", err, "candidate", "executor_round_limit")
+	eq(t, "external-round-limit detail", e.Detail, want.Detail)
+	eq(t, "external-round-limit exit", e.Exit, want.Exit)
+	eq(t, "external-round-limit executor inputs", len(x.inputs), 1)
+	if res.Account == nil {
+		t.Fatal("external-round-limit: the stopped review has no Account")
+	}
+	eq(t, "external-round-limit requests", res.Account.Review.Requests, 1)
+}
+
 // TestExternalReviewHasNoResume pins that an external reviewer is never resumed: kogen-build
 // starts a fresh review instead, and the seam refuses a resume (item external-resume;
 // kogen-build build/review_lineup_test.go).
