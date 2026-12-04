@@ -56,7 +56,7 @@ func TestWorkingTargetAllowsPendingReadDelivery(t *testing.T) {
 func TestWorkingTargetBoundsIrrelevantReads(t *testing.T) {
 	in, h := newReview(t)
 	h.unread = []string{"required-part"}
-	for range 15 {
+	for range 17 {
 		h.answers = append(h.answers, &provider.Response{Items: []map[string]any{
 			call("irrelevant", "read_file", `{"path":"app.txt"}`),
 		}})
@@ -67,7 +67,7 @@ func TestWorkingTargetBoundsIrrelevantReads(t *testing.T) {
 		t.Fatal("missing invalid-review record")
 	}
 	eq(t, "reason", res.Invalid.Reason, "rejected_verdict_exhausted")
-	eq(t, "requests", len(h.requests), 15)
+	eq(t, "requests", len(h.requests), 17)
 	deepEq(t, "stop diagnosis", stop.Lines, res.Invalid.Problems)
 	saved, err := review.DecodeSession(h.saves[len(h.saves)-1].Session)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestWorkingTargetDeliveryDoesNotExcuseOtherVerdictProblems(t *testing.T) {
 	}
 	h.answers = append(h.answers,
 		answer(call("required", "read_file", `{"path":"app.txt"}`)),
-		submitReview(invalid))
+		submitReview(invalid), submitReview(invalid), submitReview(invalid))
 	res, err := (review.Independent{}).Review(context.Background(), in, h)
 	wantError(t, "unrelated validation problem", err, "candidate", "review_invalid")
 	if res.Invalid == nil {
@@ -203,12 +203,14 @@ func TestWorkingTargetBoundsLostPendingReadsAcrossResume(t *testing.T) {
 	for range 12 {
 		h.answers = append(h.answers, answer(call("ordinary", "list_files", `{"path":"."}`)))
 	}
-	// Spend the ordinary rejection, then offer the same required read after
-	// each lost batch. Neither the resets nor the interruption deliver it.
+	// Spend the first correction, then offer the same required read after each
+	// lost batch. Neither the resets nor the interruption deliver it, so the
+	// remaining corrections are spent on refused verdicts and the cap ends it.
 	h.answers = append(h.answers, submitReview(approve))
-	for _, id := range []string{"first", "replacement", "repeat"} {
+	for _, id := range []string{"first", "replacement"} {
 		h.answers = append(h.answers, answer(call(id, "read_file", `{"path":"app.txt"}`)))
 	}
+	h.answers = append(h.answers, submitReview(approve), submitReview(approve), submitReview(approve))
 	ctx := context.Background()
 	_, err := (review.Independent{}).Review(ctx, in, h)
 	if !errors.Is(err, context.Canceled) {
@@ -221,10 +223,11 @@ func TestWorkingTargetBoundsLostPendingReadsAcrossResume(t *testing.T) {
 		t.Fatal("missing invalid-review record")
 	}
 	eq(t, "reason", res.Invalid.Reason, "rejected_verdict_exhausted")
+	eq(t, "rejected verdicts", res.Invalid.RejectedVerdict, 4)
 	eq(t, "resets", len(eventsNamed(t, base, "review_window_reset")), 2)
 	eq(t, "unused answers", len(h.answers), 0)
 	deepEq(t, "read guidance restored after lost batches", h.forces[14:], []string{
-		"", "read_file", "", "", "read_file",
+		"", "read_file", "", "", "read_file", "read_file", "read_file",
 	})
 }
 

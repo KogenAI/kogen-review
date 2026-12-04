@@ -421,8 +421,8 @@ requirement "R1" cites probe "cat app.txt", whose latest run in this review was 
 	}
 
 	// An accepted submission's requirements stay binding even when the review sends it back for
-	// another round: an approval that drops one is refused naming it, and the second refusal ends
-	// the review.
+	// another round: an approval that drops one is refused naming it, and the fourth consecutive
+	// refusal ends the review.
 	const dropped = `requirement "R1" was listed by an earlier submission of this review and is missing: keep every requirement in requirements, with evidence observed on the current tree`
 	const accepted = `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"test","ref":"t","met":true}]}`
 	for name, second := range map[string]string{
@@ -431,7 +431,7 @@ requirement "R1" cites probe "cat app.txt", whose latest run in this review was 
 	} {
 		in, h := newReview(t)
 		writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), otherText)
-		h.answers = []*provider.Response{submitReview(accepted), submitReview(second), submitReview(second)}
+		h.answers = []*provider.Response{submitReview(accepted), submitReview(second), submitReview(second), submitReview(second), submitReview(second)}
 		h.verifies = []verify.Pass{{N: 2, Clean: true, Green: true, Tree: otherTree}}
 		res, err := review.Independent{}.Review(context.Background(), in, h)
 		wantError(t, "session-listed accepted "+name, err, "candidate", "review_invalid")
@@ -710,7 +710,7 @@ func TestIndependentRejectedVerdictRecordsItsProblems(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "native-problems verdict", res.Record.Verdict, "approve")
-	const problem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing"
+	const problem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing. A valid example: {\"verdict\":\"approve\",\"findings\":[]}"
 	deepEq(t, "native-problems told", outputsOf(h.requests[1]), []string{"invalid verdict:\n" + problem})
 	spent := eventsNamed(t, h, "review_allowance")
 	eq(t, "native-problems allowance events", len(spent), 1)
@@ -721,7 +721,9 @@ func TestIndependentRejectedVerdictRecordsItsProblems(t *testing.T) {
 			shown = append(shown, line)
 		}
 	}
-	deepEq(t, "native-problems progress", shown, []string{"kogen: review 1: verdict not accepted: " + problem})
+	// The progress line cuts the problem at 160 runes (the example tail is cut at a word).
+	const shownProblem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing. A valid example: ..."
+	deepEq(t, "native-problems progress", shown, []string{"kogen: review 1: verdict not accepted: " + shownProblem})
 }
 
 // TestIndependentReviewHandsOnCollapsedBoundedFindings pins that the stored and handed-on verdict
@@ -765,16 +767,19 @@ func TestIndependentReviewHandsOnCollapsedBoundedFindings(t *testing.T) {
 	eq(t, "independent-findings recorded", len(h.last.Findings), 50)
 }
 
-// TestIndependentExhaustedRejectionShowsBothVerdicts pins that a native review ended by a
-// second rejected verdict writes the progress line of both verdicts.
-func TestIndependentExhaustedRejectionShowsBothVerdicts(t *testing.T) {
+// TestIndependentExhaustedRejectionShowsEveryVerdict pins that a native review ended by its
+// fourth consecutive rejected verdict writes the progress line of every refused verdict.
+func TestIndependentExhaustedRejectionShowsEveryVerdict(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
-	h.answers = []*provider.Response{submitReview(rejectedRequirements(2)), submitReview(rejectedRequirements(2))}
+	h.answers = []*provider.Response{
+		submitReview(rejectedRequirements(2)), submitReview(rejectedRequirements(2)),
+		submitReview(rejectedRequirements(2)), submitReview(rejectedRequirements(2)),
+	}
 	_, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "exhausted-native", err, "candidate", "review_invalid")
-	line := `kogen: review 1: verdict not accepted (first of 2 problems): requirement "R1" has no evidence: probe it with shell against the candidate before the verdict`
-	deepEq(t, "exhausted-native progress", shownRejections(h), []string{line, line})
+	line := `kogen: review 1: verdict not accepted (first of 2 problems): requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
+	deepEq(t, "exhausted-native progress", shownRejections(h), []string{line, line, line, line})
 }
 
 const repairListedHeader = "\n\nRequirements already listed in this review (your next approval must list each of them, with this text and with evidence observed on the current tree):"
@@ -1154,9 +1159,9 @@ func TestExternalEvidenceOnlyVerdictDoesNotRequireNativeRepairBoundary(t *testin
 	deepEq(t, "external no focus request", s.FocusRequested, []review.FocusRequest(nil))
 }
 
-// A blocked review gets one new invalid-verdict correction on explicit reopen, while
+// A blocked review gets a fresh budget of invalid-verdict corrections on explicit reopen, while
 // retaining its lifetime count. An interruption does not grant another allowance.
-func TestReopenGetsOneVerdictCorrectionWithoutLosingHistory(t *testing.T) {
+func TestReopenGetsAFreshVerdictBudgetWithoutLosingHistory(t *testing.T) {
 	in, h := newReview(t)
 	pass := greenPass()
 	blocked := review.Verdict{Verdict: "changes", Findings: []map[string]any{{"path": "app.txt", "line": 1, "severity": "blocking", "message": "The required correction is in app.txt, which is protected by the approved baseline."}}}
@@ -1188,10 +1193,12 @@ func TestReopenGetsOneVerdictCorrectionWithoutLosingHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	in2.Checkpoint = &review.Checkpoint{Stage: route.StageReview, Pass: &pass, Base: &pass, Session: raw}
-	h2.answers = []*provider.Response{submitReview(invalid)}
+	// Two corrections remain of the reopened budget (Rejected 2 of baseline 1, cap 3): the third
+	// consecutive refusal ends it. A reset allowance would have granted three more corrections.
+	h2.answers = []*provider.Response{submitReview(invalid), submitReview(invalid), submitReview(invalid)}
 	_, err = review.Independent{}.Resume(context.Background(), in2, h2)
 	if err == nil {
-		t.Fatal("interrupted reopen unexpectedly got another verdict retry")
+		t.Fatal("interrupted reopen unexpectedly got another verdict budget")
 	}
-	eq(t, "interrupted reopen requests", len(h2.requests), 1)
+	eq(t, "interrupted reopen requests", len(h2.requests), 3)
 }

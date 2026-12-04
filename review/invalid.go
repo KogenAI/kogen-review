@@ -14,6 +14,11 @@ import (
 // candidate/review_invalid stop: the caller decides what follows (a Build's retry and
 // review-only handling), the reviewer only records the facts.
 
+// rejectedVerdictCap is the most consecutive refused verdicts a native review sends back for
+// correction; the next refusal ends it as candidate/review_invalid (rejected_verdict_exhausted).
+// It is a fixed cap, not a setting.
+const rejectedVerdictCap = 3
+
 // Caps on a rejected verdict's recorded problems: lines, runes per line, and runes of the
 // problem shown in the progress line.
 const (
@@ -130,7 +135,7 @@ func (r *run) allowance(why string, problems []string) {
 	r.env.Event(event)
 }
 
-// invalidStop ends the review without a verdict (the second spending of an allowance). It
+// invalidStop ends the review without a verdict (a spent allowance). It
 // records the reason with both counters, keeps the review's Invalid for its Result and returns
 // candidate/review_invalid. forced: the route was told to call submit_review and did not, which
 // the hand-off names.

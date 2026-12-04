@@ -140,8 +140,9 @@ type Session struct {
 	// conversation keeps them (empty: the current reviewer tools).
 	Tools    []any `json:"tools,omitempty"`
 	Requests int   `json:"requests,omitempty"`
-	// Rejected and NoTool are the allowances this review has consumed: one rejected
-	// submit_review (after the unread-progress exemption) is sent back once, and a prose-only
+	// Rejected and NoTool are the allowances this review has consumed: a rejected
+	// submit_review (after the unread-progress exemption) is sent back up to rejectedVerdictCap
+	// times, and a prose-only
 	// turn (a model response without a tool call) is sent back with a reminder once per run of
 	// consecutive prose-only turns, at most noToolReminderCap times, independently of each
 	// other. Restored: the reviewer made a tool call since the last reminder, so the next
@@ -150,7 +151,7 @@ type Session struct {
 	// the review's turns for the record of a review that ends because of prose-only turns.
 	// Remind marks the pending reminder: the next request requires read_file while parts
 	// are unread, otherwise submit_review, where the route supports it.
-	// PrevUnread retains the last unread count for the below-target changes-verdict allowance
+	// PrevUnread retains the last unread count for the below-target verdict allowance
 	// and to distinguish the first unread working-budget turn from a stall.
 	// Reopened marks the reopened conversation of a blocked review. All of them
 	// travel with the checkpoint, so an interruption or a working-window reset keeps them.
@@ -1051,7 +1052,6 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 		var problems []string
 		focusExempt := false
 		sourceOnly := 0
-		changes := false
 		toolProgress := false
 		for i := range calls {
 			call := calls[i]
@@ -1092,7 +1092,6 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				beforeFocus := len(r.sess.FocusRequested)
 				v, probs, missing, err := r.validateSubmission(args, input)
 				sourceOnly = missing
-				changes = args["verdict"] == "changes"
 				focusExempt = len(r.sess.FocusRequested) > beforeFocus
 				if err != nil {
 					return Verdict{}, err
@@ -1230,11 +1229,11 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				// Keep the first post-target chance to retrieve source and allow new diagnosis.
 				exempt = exempt || waiting && (r.sess.PrevUnread == 0 || toolProgress)
 			}
-			if waiting || advanced || sourceOnly > 0 && changes {
+			if waiting || advanced || sourceOnly > 0 {
 				r.sess.PrevUnread = len(unread)
 			}
-		} else if sourceOnly > 0 && changes {
-			exempt = r.sess.PrevUnread == 0 || sourceOnly < r.sess.PrevUnread
+		} else if sourceOnly > 0 {
+			exempt = r.sess.PrevUnread > 0 && sourceOnly < r.sess.PrevUnread
 			r.sess.PrevUnread = sourceOnly
 		}
 		switch {
@@ -1263,7 +1262,8 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 			r.sess.Remind = true
 			r.allowance("no_tool_turn", nil)
 		case problems != nil:
-			if r.sess.Rejected-r.sess.RejectedBase >= 1 {
+			r.sess.Rejected++
+			if r.sess.Rejected-r.sess.RejectedBase > rejectedVerdictCap {
 				r.rejectedLine(problems)
 				stop := r.invalidStop(problems, "rejected_verdict_exhausted", false)
 				if stalled || waiting {
@@ -1279,7 +1279,6 @@ func (r *run) converse(ctx context.Context) (Verdict, error) {
 				}
 				return Verdict{}, stop
 			}
-			r.sess.Rejected++
 			r.allowance("rejected_verdict", problems)
 		case verdict != nil:
 			r.sess.Input = input
@@ -1412,7 +1411,7 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		if !isList {
 			details = append(details, "findings must be a JSON array of objects but was "+kind("findings"))
 		}
-		return nil, []string{"submit_review needs verdict (approve or changes) and a findings list; " + strings.Join(details, "; ")}, 0, nil
+		return nil, []string{"submit_review needs verdict (approve or changes) and a findings list; " + strings.Join(details, "; ") + ". A valid example: " + submitExample(verdict)}, 0, nil
 	}
 	var problems []string
 	var findings []map[string]any
@@ -1649,9 +1648,10 @@ const requirementSuffix = "cite a probe you ran with shell on the current tree t
 // submission of this review listed. It does not change Session.Listed: validate appends the
 // stored text of each requirement to it only when it accepts the submission. A changes verdict quotes each unmet requirement in a blocking
 // finding. A requirement is identified by its text without leading and trailing whitespace, each
-// run of whitespace as one space and letter case ignored: entries are grouped by identity, the
-// first spelling the review listed is the stored text, a group whose entries differ in evidence,
-// ref or met is refused as listed twice, and the quote check matches under the same identity.
+// run of whitespace as one space and letter case ignored: entries are grouped by identity and
+// merged into one stored requirement (the first spelling the review listed is the stored text);
+// met false wins, the stored evidence and ref are those of an unmet entry, and the quote check
+// matches under the same identity.
 func (r *run) requirements(args map[string]any, verdict string, findings []map[string]any, input []any) ([]Requirement, []string, error) {
 	raw, present := args["requirements"]
 	if !present || raw == nil {
@@ -1677,7 +1677,6 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 	}
 	listed := r.sess.Listed
 	var groups []Requirement
-	var conflicts []bool
 	index := map[string]int{}
 	for _, q := range out {
 		id := identity(q.Requirement)
@@ -1689,26 +1688,26 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 			}
 			index[id] = len(groups)
 			groups = append(groups, Requirement{Requirement: text, Evidence: q.Evidence, Ref: q.Ref, Met: q.Met})
-			conflicts = append(conflicts, false)
 			continue
 		}
-		if first := groups[i]; q.Evidence != first.Evidence || q.Ref != first.Ref || q.Met != first.Met {
-			conflicts[i] = true
+		// A requirement listed more than once is merged into one stored requirement: met false
+		// wins, and the stored evidence and ref are those of the first unmet entry.
+		if g := &groups[i]; !q.Met {
+			if g.Met {
+				g.Evidence, g.Ref = q.Evidence, q.Ref
+			}
+			g.Met = false
 		}
 	}
 	e := &evidenceCheck{r: r}
 	var problems []string
-	for gi, q := range groups {
+	for _, q := range groups {
 		quoted := "requirement \"" + q.Requirement + "\""
-		if conflicts[gi] {
-			problems = append(problems, quoted+" is listed twice: list each requirement once in requirements, with one evidence, ref and met")
-			continue
-		}
 		switch {
-		case verdict == "approve" && q.Evidence == "none":
-			problems = append(problems, quoted+" has no evidence: probe it with shell against the candidate before the verdict")
 		case verdict == "approve" && !q.Met:
 			problems = append(problems, quoted+" is not met: repair it, or submit changes with a blocking finding that quotes it")
+		case verdict == "approve" && q.Evidence == "none":
+			problems = append(problems, quoted+" has no evidence: probe it with shell against the candidate before the verdict")
 		case verdict == "changes" && !q.Met && !quotes(findings, q.Requirement):
 			problems = append(problems, quoted+" is not met: a changes verdict needs a blocking finding whose message quotes it")
 		case verdict == "approve" && q.Evidence == "probe" && !r.external:

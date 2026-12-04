@@ -160,6 +160,8 @@ func TestReviewResetsItsWorkingContextAfterACeilingRefusal(t *testing.T) {
 		filler(call("call-list", "list_files", `{"path":"."}`)),
 		answer(call("call-submit-1", "submit_review", approve)),
 		answer(call("call-submit-2", "submit_review", approve)),
+		answer(call("call-submit-3", "submit_review", approve)),
+		answer(call("call-submit-4", "submit_review", approve)),
 	}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "reset-after-refusal stop", err, "candidate", "review_invalid")
@@ -168,8 +170,8 @@ func TestReviewResetsItsWorkingContextAfterACeilingRefusal(t *testing.T) {
 	}
 
 	eq(t, "reset-after-refusal refusals", len(h.refusals), 1)
-	eq(t, "reset-after-refusal sent", h.sent, 4)
-	eq(t, "reset-after-refusal requests", len(h.inputs), 5+0)
+	eq(t, "reset-after-refusal sent", h.sent, 6)
+	eq(t, "reset-after-refusal requests", len(h.inputs), 7+0)
 	refused, sent := h.inputs[2], h.inputs[3]
 	eq(t, "reset-after-refusal refused items", len(refused), 6)
 	eq(t, "reset-after-refusal sent items", len(sent), 2)
@@ -238,6 +240,8 @@ func TestAnUndeliveredReadStaysUnreadAfterAReset(t *testing.T) {
 		filler(call("call-read", "read_file", `{"path":"app.txt"}`)),
 		answer(call("call-submit-1", "submit_review", approve)),
 		answer(call("call-submit-2", "submit_review", approve)),
+		answer(call("call-submit-3", "submit_review", approve)),
+		answer(call("call-submit-4", "submit_review", approve)),
 	}
 	_, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "reset-read-state stop", err, "candidate", "review_invalid")
@@ -498,7 +502,7 @@ func TestSharedTestSupportLineOnceOnResetAndPartsRoutes(t *testing.T) {
 	in, base := sharedSupportReview(t)
 	h := &sourceEnv{ceilingEnv: &ceilingEnv{fakeEnv: base, opening: 0}, sources: nil}
 	h.refuseNext = 1
-	h.answers = []*provider.Response{answer(call("call-submit-1", "submit_review", approve)), answer(call("call-submit-2", "submit_review", approve))}
+	h.answers = []*provider.Response{answer(call("call-submit-1", "submit_review", approve)), answer(call("call-submit-2", "submit_review", approve)), answer(call("call-submit-3", "submit_review", approve)), answer(call("call-submit-4", "submit_review", approve))}
 	_, _ = review.Independent{}.Review(context.Background(), in, h)
 	eq(t, "reset refusals", len(h.refusals), 1)
 	if len(h.sources) == 0 || strings.Count(h.sources[0], line) != 1 || strings.Count(h.sources[0], "shared test support changed:") != 1 {
@@ -550,11 +554,11 @@ func TestRepeatedCheckDoesNotBuyTurnsAcrossReset(t *testing.T) {
 	}
 	in.Checkpoint = &review.Checkpoint{Stage: route.StageReview, Pass: &pass, Base: &pass, Session: raw}
 	const check = `{"command":"cat app.txt"}`
-	h.answers = []*provider.Response{filler(call("first", "shell", check)), answer(call("second", "shell", check)), answer(call("third", "shell", check))}
+	h.answers = []*provider.Response{filler(call("first", "shell", check)), answer(call("second", "shell", check)), answer(call("third", "shell", check)), answer(call("fourth", "shell", check)), answer(call("fifth", "shell", check))}
 	res, err := review.Independent{}.Resume(context.Background(), in, h)
 	e := wantError(t, "repeated check", err, "candidate", "review_invalid")
 	eq(t, "one reset", len(h.refusals), 1)
-	eq(t, "answered requests", len(h.requests), 3)
+	eq(t, "answered requests", len(h.requests), 5)
 	for _, r := range h.requests {
 		eq(t, "ordinary tool choice", r.ForceTool, "")
 	}

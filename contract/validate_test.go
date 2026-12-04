@@ -35,6 +35,8 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 	t.Parallel()
 	const needBoundary = "Findings alone do not stop native Review. Repair supported defects within the approved Intent using the review tools. If repair cannot proceed, supply the concrete reason in cannot_repair and include it in a blocking path/line finding."
 	const need = "submit_review needs verdict (approve or changes) and a findings list; "
+	// A missing or mis-typed verdict/findings refusal also shows a minimal valid example call.
+	const example = ". A valid example: {\"verdict\":\"approve\",\"findings\":[]}"
 	for i, tc := range []struct {
 		args     string
 		accepted bool
@@ -80,6 +82,9 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 				t.Fatal(err)
 			}
 			args, problem := strings.ReplaceAll(tc.args, "$OUTSIDE", outside), strings.ReplaceAll(tc.problem, "$OUTSIDE", outside)
+			if strings.HasPrefix(problem, need) {
+				problem += example
+			}
 			verdict, problems, err := review.Validate(in, h, decodeArgs(t, args), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -170,7 +175,7 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"","met":true}]`), nil, shape, 0},
 		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"t","met":"true"}]`), nil, shape, 0},
 		{approve(`[` + entry("test", "t", "true") + `,{"requirement":"PRIVATE_REVIEW_MARKER"}]`), nil, shape, 0},
-		{approve(`[` + entry("none", "", "false") + `]`), nil, noEvidence, 0},
+		{approve(`[` + entry("none", "", "false") + `]`), nil, notMet, 0},
 		{approve(`[` + entry("test", "t", "false") + `]`), nil, notMet, 0},
 		{approve(`[` + entry("probe", "sh probe.sh", "true") + `]`), nil, noProbe, 0},
 		{approve(`[` + entry("probe", "sh probe.sh", "true") + `]`), []any{probeCall}, namesNothing, 0},
@@ -350,13 +355,14 @@ func TestValidateResolvesRecordedProbeReferences(t *testing.T) {
 
 // TestValidateIdentifiesRequirementsByNormalizedText pins the identity of a requirement through
 // review.Validate (item validate-requirements): its text without leading and trailing whitespace,
-// each run of whitespace as one space, letter case ignored. Entries of one identity are kept once
-// with the first spelling when they agree and refused as listed twice when they differ in
-// evidence, ref or met; requirements that differ in words stay separate; a changes verdict's
-// blocking finding quotes a requirement under the same identity.
+// each run of whitespace as one space, letter case ignored. Entries of one identity are merged
+// into one stored requirement with the first spelling: met false wins and the stored evidence and
+// ref are those of an unmet entry, so a conflicting duplicate never approves an unmet requirement;
+// requirements that differ in words stay separate; a changes verdict's blocking finding quotes a
+// requirement under the same identity.
 func TestValidateIdentifiesRequirementsByNormalizedText(t *testing.T) {
 	t.Parallel()
-	const twice = `requirement "R1" is listed twice: list each requirement once in requirements, with one evidence, ref and met`
+	const notMet = `requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
 	const unquoted = `requirement "R1" is not met: a changes verdict needs a blocking finding whose message quotes it`
 	entry := func(text, evidence, ref, met string) string {
 		return `{"requirement":"` + text + `","evidence":"` + evidence + `","ref":"` + ref + `","met":` + met + `}`
@@ -378,13 +384,14 @@ func TestValidateIdentifiesRequirementsByNormalizedText(t *testing.T) {
 	}{
 		{"respelled entries agree", approve(entry("R1", "test", "t", "true"), entry(" r1 ", "test", "t", "true")), "", []string{"R1"}},
 		{"whitespace runs agree", approve(entry("a  b", "test", "t", "true"), entry("A\\tB", "test", "t", "true")), "", []string{"a  b"}},
-		{"differ in met, approve", approve(entry("R1", "test", "t", "true"), entry(" r1 ", "test", "t", "false")), twice, nil},
-		{"differ in evidence, approve", approve(entry("R1", "test", "t", "true"), entry("r1", "acceptance", "t", "true")), twice, nil},
-		{"differ in ref, approve", approve(entry("R1", "test", "t", "true"), entry("r1", "test", "u", "true")), twice, nil},
-		{"ref compares exactly", approve(entry("R1", "test", "T", "true"), entry("r1", "test", "t", "true")), twice, nil},
-		{"differ in met, changes", changes("R1 fails", entry("R1", "test", "t", "true"), entry("r1", "test", "t", "false")), twice, nil},
-		{"differ in ref, changes", changes("R1 fails", entry("R1", "test", "t", "false"), entry("r1", "test", "u", "false")), twice, nil},
-		{"differ in evidence, changes", changes("R1 fails", entry("R1", "test", "t", "false"), entry("r1", "none", "", "false")), twice, nil},
+		{"differ in met, approve", approve(entry("R1", "test", "t", "true"), entry(" r1 ", "test", "t", "false")), notMet, nil},
+		{"unmet without evidence, approve", approve(entry("R1", "test", "t", "true"), entry("r1", "none", "", "false")), notMet, nil},
+		{"differ in evidence, approve", approve(entry("R1", "test", "t", "true"), entry("r1", "acceptance", "t", "true")), "", []string{"R1"}},
+		{"differ in ref, approve", approve(entry("R1", "test", "t", "true"), entry("r1", "test", "u", "true")), "", []string{"R1"}},
+		{"ref compares exactly", approve(entry("R1", "test", "T", "true"), entry("r1", "test", "t", "true")), "", []string{"R1"}},
+		{"differ in met, changes", changes("R1 fails", entry("R1", "test", "t", "true"), entry("r1", "test", "t", "false")), "", []string{"R1"}},
+		{"differ in ref, changes", changes("R1 fails", entry("R1", "test", "t", "false"), entry("r1", "test", "u", "false")), "", []string{"R1"}},
+		{"differ in evidence, changes", changes("R1 fails", entry("R1", "test", "t", "false"), entry("r1", "none", "", "false")), "", []string{"R1"}},
 		{"differ in words", approve(entry("prints a total", "test", "t", "true"), entry("prints a total in bytes", "test", "t", "true")), "", []string{"prints a total", "prints a total in bytes"}},
 		{"quote under identity", changes("so  r1 FAILS here", entry("R1", "test", "t", "false")), "", []string{"R1"}},
 		{"quote differs in words", changes("it fails", entry("R1", "test", "t", "false")), unquoted, nil},
@@ -407,6 +414,15 @@ func TestValidateIdentifiesRequirementsByNormalizedText(t *testing.T) {
 			deepEq(t, "validate-requirements identity entries "+tc.name, texts, tc.texts)
 		})
 	}
+
+	// A conflicting duplicate merges to one unmet requirement carrying the unmet entry's evidence
+	// and ref: met false wins even when the met entry is listed first, so merging never approves it.
+	in, h := newReview(t)
+	verdict, problems, err := review.Validate(in, h, decodeArgs(t, changes("R1 fails", entry("R1", "acceptance", "a", "true"), entry("r1", "probe", "p", "false"))), nil)
+	if err != nil || verdict == nil || problems != nil {
+		t.Fatalf("validate-requirements merge: not accepted: %v %v", problems, err)
+	}
+	deepEq(t, "validate-requirements merge met-false-wins", verdict.Requirements, []review.Requirement{{Requirement: "R1", Evidence: "probe", Ref: "p", Met: false}})
 }
 
 // TestValidateCollapsesDuplicateFindings pins that identical findings (same clean path, line,

@@ -31,6 +31,16 @@ func reminderText(problems, unread []string) string {
 		len(unread), strings.Join(unread[:min(maxReminderParts, len(unread))], ", "))
 }
 
+// submitExample is a minimal valid submit_review call for the intended verdict, shown when a
+// submission is missing or mis-typing verdict or findings: an approve may carry an empty findings
+// list, a changes one blocking finding with path, line, severity and message.
+func submitExample(verdict string) string {
+	if verdict == "changes" {
+		return `{"verdict":"changes","cannot_repair":"why scoped repair cannot proceed","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"the concrete defect"}]}`
+	}
+	return `{"verdict":"approve","findings":[]}`
+}
+
 const stalledReadNotice = "Required source delivery is stalled. "
 
 // unreadNotice prefixes the non-forcing current unread inventory sent on every post-target

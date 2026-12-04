@@ -113,7 +113,7 @@ func TestExternalReviewCorrectsAnInvalidVerdictOnce(t *testing.T) {
 	wantError(t, "external-invalid", err, "candidate", "review_invalid")
 	eq(t, "external-invalid rounds", len(x.inputs), 2)
 	eq(t, "external-invalid feedback", x.inputs[1].Feedback,
-		"Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. Submit a corrected structured verdict.")
+		"Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. Submit a corrected structured verdict.")
 	if res.Invalid == nil {
 		t.Fatal("external-invalid: the review's Invalid is missing")
 	}
@@ -152,7 +152,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "external-requirements feedback", x.inputs[1].Feedback,
-		`Not a valid verdict: requirement "R1" has no evidence: probe it with shell against the candidate before the verdict. Submit a corrected structured verdict.`)
+		`Not a valid verdict: requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it. Submit a corrected structured verdict.`)
 
 	// A refused verdict lists nothing: the approval that follows may reword its requirement.
 	in, h = newReview(t)
@@ -215,7 +215,7 @@ func TestExternalRejectedVerdictRecordsItsProblems(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "rejected-problems verdict", res.Record.Verdict, "approve")
-	const problem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing"
+	const problem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing. A valid example: {\"verdict\":\"approve\",\"findings\":[]}"
 	spent := eventsNamed(t, h, "review_allowance")
 	eq(t, "rejected-problems allowance events", len(spent), 1)
 	eq(t, "rejected-problems why", spent[0]["why"], any("rejected_verdict"))
@@ -227,7 +227,8 @@ func TestExternalRejectedVerdictRecordsItsProblems(t *testing.T) {
 			shown = append(shown, line)
 		}
 	}
-	deepEq(t, "rejected-problems progress", shown, []string{"kogen: review 1: verdict not accepted: " + problem})
+	const shownProblem = "submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing. A valid example: ..."
+	deepEq(t, "rejected-problems progress", shown, []string{"kogen: review 1: verdict not accepted: " + shownProblem})
 }
 
 // rejectedRequirements is an approve verdict whose n requirements each lack evidence, so the
@@ -255,7 +256,7 @@ func shownRejections(h *fakeEnv) []string {
 // writes its line too.
 func TestExternalRejectedVerdictLineNamesTheProblemTotal(t *testing.T) {
 	t.Parallel()
-	const first = `requirement "R1" has no evidence: probe it with shell against the candidate before the verdict`
+	const first = `requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
 	in, h := newReview(t)
 	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(rejectedRequirements(12)), structured(`{"verdict":"approve","findings":[]}`)}}
 	if _, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h); err != nil {
