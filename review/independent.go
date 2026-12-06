@@ -1382,6 +1382,10 @@ func (r *run) validate(args map[string]any, input []any) (*Verdict, []string, er
 func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []string, int, error) {
 	verdict, _ := args["verdict"].(string)
 	list, isList := args["findings"].([]any)
+	if _, present := args["findings"]; !present && verdict == "approve" {
+		// The schema leaves findings optional, so a model with nothing to report omits it.
+		list, isList = []any{}, true
+	}
 	if (verdict != "approve" && verdict != "changes") || !isList {
 		// Report only JSON types, never submitted contents.
 		kind := func(field string) string {

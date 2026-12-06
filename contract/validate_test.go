@@ -46,7 +46,7 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"note","message":"PRIVATE_REVIEW_MARKER"}]}`, true, ""},
 		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER: app.txt is protected"}]}`, true, ""},
 		{`{"verdict":"approve","findings":"[]"}`, false, need + "findings must be a JSON array of objects but was a string"},
-		{`{"verdict":"approve"}`, false, need + "findings must be a JSON array of objects but was missing"},
+		{`{"verdict":"approve"}`, true, ""},
 		{`{"verdict":"approve","findings":null}`, false, need + "findings must be a JSON array of objects but was null"},
 		{`{"verdict":"approve","findings":{"private":"PRIVATE_REVIEW_MARKER"}}`, false, need + "findings must be a JSON array of objects but was an object"},
 		{`{"verdict":"approve","findings":true}`, false, need + "findings must be a JSON array of objects but was a boolean"},

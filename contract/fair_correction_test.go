@@ -68,8 +68,8 @@ func TestNativeCorrectionBudgetOfThree(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
 	h.answers = []*provider.Response{
-		submitReview(`{"verdict":"approve"}`),
-		submitReview(`{"verdict":"approve"}`),
+		submitReview(`{"verdict":"changes"}`),
+		submitReview(`{"verdict":"changes"}`),
 		submitReview(approve),
 	}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
@@ -98,10 +98,10 @@ func TestNativeRejectedVerdictCapBounds(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
 	h.answers = []*provider.Response{
-		submitReview(`{"verdict":"approve"}`),
-		submitReview(`{"verdict":"approve"}`),
-		submitReview(`{"verdict":"approve"}`),
-		submitReview(`{"verdict":"approve"}`),
+		submitReview(`{"verdict":"changes"}`),
+		submitReview(`{"verdict":"changes"}`),
+		submitReview(`{"verdict":"changes"}`),
+		submitReview(`{"verdict":"changes"}`),
 	}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "cap bounds", err, "candidate", "review_invalid")

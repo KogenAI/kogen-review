@@ -726,6 +726,36 @@ func TestIndependentRejectedVerdictRecordsItsProblems(t *testing.T) {
 	deepEq(t, "native-problems progress", shown, []string{"kogen: review 1: verdict not accepted: " + shownProblem})
 }
 
+// TestIndependentApprovalWithoutFindingsNeedsNoSecondRequest pins that an approve that omits the
+// optional findings is accepted with none, in one request, while a changes that omits them is
+// still sent back.
+func TestIndependentApprovalWithoutFindingsNeedsNoSecondRequest(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	h.answers = []*provider.Response{submitReview(`{"verdict":"approve"}`)}
+	res, err := review.Independent{}.Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "omitted-findings verdict", res.Record.Verdict, "approve")
+	eq(t, "omitted-findings findings", len(res.Record.Findings), 0)
+	eq(t, "omitted-findings requests", len(h.requests), 1)
+	eq(t, "omitted-findings allowance events", len(eventsNamed(t, h, "review_allowance")), 0)
+
+	in, h = newReview(t)
+	h.answers = []*provider.Response{
+		submitReview(`{"verdict":"changes","cannot_repair":"app.txt is protected"}`),
+		submitReview(`{"verdict":"approve","findings":[]}`),
+	}
+	if _, err := (review.Independent{}).Review(context.Background(), in, h); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "omitted-changes-findings requests", len(h.requests), 2)
+	if out := outputsOf(h.requests[1]); len(out) != 1 || !strings.Contains(out[0], "findings must be a JSON array of objects but was missing") {
+		t.Errorf("omitted-changes-findings told %q", out)
+	}
+}
+
 // TestIndependentReviewHandsOnCollapsedBoundedFindings pins that the stored and handed-on verdict
 // is the collapsed, cut one (item independent-findings): two copies of one blocking finding plus
 // 60 distinct ones end in candidate/review_blocked with 50 review lines, and the Result record,
