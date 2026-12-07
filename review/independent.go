@@ -609,6 +609,9 @@ func namedPaths(paths []string) string {
 func (r *run) evaluate(ctx context.Context, verdict Verdict, tree string) (res Result, again bool, err error) {
 	env := r.env
 	n := r.in.Number
+	if expOn("RX-001") && verdict.Verdict == "changes" && !r.blockingCitesFailure(verdict.Findings) {
+		verdict = approveWithNotes(verdict)
+	}
 	r.sess.Verdict, r.sess.Tree = &verdict, tree
 	r.sess.Blockers = append(r.sess.Blockers, blockerLines(verdict.Findings)...)
 	if err := r.save(route.StageReviewVerify); err != nil {
@@ -1456,6 +1459,9 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 	case verdict == "approve" && blocking > 0:
 		problems = append(problems, "an approve verdict cannot have blocking findings")
 	}
+	if expOn("RX-004") && verdict == "changes" && blocking > 0 && !r.blockingCitesFailure(findings) {
+		problems = append(problems, "a changes verdict needs a blocking finding whose message cites a probe or test command you ran that exited non-zero")
+	}
 	findings = collapseFindings(findings)
 	requirements, reqProblems, err := r.requirements(args, verdict, findings, input)
 	if err != nil {
@@ -2166,4 +2172,38 @@ func Validate(in Input, env Env, args map[string]any, input []any) (*Verdict, []
 		r.sess = sess
 	}
 	return r.validate(args, input)
+}
+
+// blockingCitesFailure reports whether a blocking finding's message cites (by exact command or
+// reference) a shell run of this review that exited non-zero. Experiment helper (RX-001, RX-004).
+func (r *run) blockingCitesFailure(findings []map[string]any) bool {
+	for _, f := range findings {
+		message, _ := f["message"].(string)
+		if f["severity"] != "blocking" {
+			continue
+		}
+		for _, pr := range r.sess.ProbeRuns {
+			if pr.Status == nil || *pr.Status == 0 {
+				continue
+			}
+			if (pr.Command != "" && strings.Contains(message, pr.Command)) || (pr.Ref != "" && strings.Contains(message, pr.Ref)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// approveWithNotes is a changes verdict read as an approval: its blocking findings become notes.
+func approveWithNotes(v Verdict) Verdict {
+	v.Verdict, v.CannotRepair = "approve", ""
+	notes := make([]map[string]any, len(v.Findings))
+	for i, f := range v.Findings {
+		notes[i] = maps.Clone(f)
+		if f["severity"] == "blocking" {
+			notes[i]["severity"] = "note"
+		}
+	}
+	v.Findings = notes
+	return v
 }
