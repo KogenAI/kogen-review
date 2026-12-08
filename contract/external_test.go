@@ -131,6 +131,62 @@ func TestExternalReviewCorrectsAnInvalidVerdictOnce(t *testing.T) {
 	eq(t, "external-invalid queued approve left", len(x.results), 1)
 }
 
+// TestExternalInvalidEventRecordsTheCappedProblems pins the final invalid event's
+// shared recording cap while the caller receives every problem whole.
+func TestExternalInvalidEventRecordsTheCappedProblems(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		count, runes int
+	}{
+		{"one problem of 500 runes", 1, 500},
+		{"twelve problems", 12, 100},
+		{"twelve problems of 500 runes", 12, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, h := newReview(t)
+			var reqs, whole, capped []string
+			for i := 1; i <= tc.count; i++ {
+				const suffix = `" is not met: repair it, or submit changes with a blocking finding that quotes it`
+				prefix := fmt.Sprintf(`requirement "R%d`, i)
+				padding := strings.Repeat("é", tc.runes-len([]rune(prefix+suffix)))
+				problem := prefix + padding + suffix
+				whole = append(whole, problem)
+				if i <= 10 {
+					capped = append(capped, string([]rune(problem)[:min(tc.runes, 300)]))
+				}
+				reqs = append(reqs, fmt.Sprintf(`{"requirement":%q,"evidence":"none","ref":"","met":false}`, fmt.Sprintf("R%d", i)+padding))
+			}
+			bad := `{"verdict":"approve","findings":[],"requirements":[` + strings.Join(reqs, ",") + `]}`
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{
+				structured(bad), structured(bad), structured(bad), structured(bad),
+				structured(`{"verdict":"approve","findings":[]}`),
+			}}
+			res, err := review.NewExternal(x, externalDescriptor(), 8).Review(context.Background(), in, h)
+			wantError(t, "invalid-event", err, "candidate", "review_invalid")
+			eq(t, "rounds", len(x.inputs), 4)
+			eq(t, "queued approve left", len(x.results), 1)
+			if res.Invalid == nil {
+				t.Fatal("the review's Invalid is missing")
+			}
+			eq(t, "reason", res.Invalid.Reason, "rejected_verdict_exhausted")
+			deepEq(t, "whole hand-off", res.Invalid.Problems, whole)
+			final := eventsNamed(t, h, "review")
+			if len(final) != 1 {
+				t.Fatalf("final review events: %d", len(final))
+			}
+			eq(t, "final verdict", final[0]["verdict"], any("invalid"))
+			deepEq(t, "final capped problems", final[0]["problems"], any(capped))
+			spent := eventsNamed(t, h, "review_allowance")
+			if len(spent) != 3 {
+				t.Fatalf("allowance events: %d", len(spent))
+			}
+			eq(t, "last allowance why", spent[2]["why"], any("rejected_verdict"))
+			deepEq(t, "same as last allowance", final[0]["problems"], spent[2]["problems"])
+		})
+	}
+}
+
 // TestExternalThirdRefusedVerdictIsStillCorrected pins that three refused verdicts in a row are
 // each corrected and a valid approve after them is accepted, with a rejected_verdict allowance
 // event numbered 1, 2 and 3.
