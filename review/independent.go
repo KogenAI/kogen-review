@@ -1668,22 +1668,40 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 	if !present || raw == nil {
 		return nil, append(missing(verdict, r.sess.Listed, nil), lockedCopyProblems(verdict, r.in.Intent.Text, nil)...), nil
 	}
-	shape := []string{"requirements must be a JSON array of objects with requirement (a non-empty string), evidence (test, acceptance, probe or none), ref (a string, non-empty unless evidence is none) and met (a boolean)"}
+	const shapeText = "requirements must be a JSON array of objects with requirement (a non-empty string), evidence (test, acceptance, probe or none), ref (a string, non-empty unless evidence is none) and met (a boolean)"
+	shape := []string{shapeText}
 	list, ok := raw.([]any)
 	if !ok {
 		return nil, shape, nil
 	}
 	var out []Requirement
 	locks := lockedCopyDeclarations(r.in.Intent.Text)
-	for _, item := range list {
+	for i, item := range list {
 		m, _ := item.(map[string]any)
 		text, textOK := m["requirement"].(string)
 		evidence, _ := m["evidence"].(string)
 		ref, refOK := m["ref"].(string)
 		met, metOK := m["met"].(bool)
 		known := evidence == "test" || evidence == "acceptance" || evidence == "probe" || evidence == "none"
-		if m == nil || !textOK || text == "" || !known || !refOK || (ref == "" && evidence != "none") || !metOK {
-			return nil, shape, nil
+		// The first bad row is named by its 1-based position with its first wrong field; no
+		// submitted value is repeated.
+		why := ""
+		switch {
+		case m == nil:
+			why = "a row must be a JSON object"
+		case !textOK || text == "":
+			why = "requirement must be a non-empty string"
+		case !known:
+			why = "evidence must be test, acceptance, probe or none"
+		case !refOK:
+			why = "ref must be a string, and a ref is required unless evidence is none"
+		case ref == "" && evidence != "none":
+			why = "a ref is required unless evidence is none"
+		case !metOK:
+			why = "met must be a boolean"
+		}
+		if why != "" {
+			return nil, []string{fmt.Sprintf("requirements row %d: %s; %s", i+1, why, shapeText)}, nil
 		}
 		var rendered map[string]any
 		for _, lock := range locks {

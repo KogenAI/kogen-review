@@ -139,6 +139,7 @@ func TestValidateRefusesAVerdictWithUnreadParts(t *testing.T) {
 func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 	t.Parallel()
 	const shape = "requirements must be a JSON array of objects with requirement (a non-empty string), evidence (test, acceptance, probe or none), ref (a string, non-empty unless evidence is none) and met (a boolean)"
+	row := func(n int, why string) string { return fmt.Sprintf("requirements row %d: %s; %s", n, why, shape) }
 	const noEvidence = `requirement "R1" has no evidence: probe it with shell against the candidate before the verdict`
 	const notMet = `requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
 	const noProbe = `requirement "R1" cites a probe that did not run in this review: run its command with shell before citing it`
@@ -168,13 +169,13 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		{approve(`[]`), nil, "", 0},
 		{approve(`"R1"`), nil, shape, 0},
 		{approve(`{"requirement":"PRIVATE_REVIEW_MARKER"}`), nil, shape, 0},
-		{approve(`["PRIVATE_REVIEW_MARKER"]`), nil, shape, 0},
-		{approve(`[{"evidence":"test","ref":"t","met":true}]`), nil, shape, 0},
-		{approve(`[{"requirement":"","evidence":"test","ref":"t","met":true}]`), nil, shape, 0},
-		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"maybe","ref":"t","met":true}]`), nil, shape, 0},
-		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"","met":true}]`), nil, shape, 0},
-		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"t","met":"true"}]`), nil, shape, 0},
-		{approve(`[` + entry("test", "t", "true") + `,{"requirement":"PRIVATE_REVIEW_MARKER"}]`), nil, shape, 0},
+		{approve(`["PRIVATE_REVIEW_MARKER"]`), nil, row(1, "a row must be a JSON object"), 0},
+		{approve(`[{"evidence":"test","ref":"t","met":true}]`), nil, row(1, "requirement must be a non-empty string"), 0},
+		{approve(`[{"requirement":"","evidence":"test","ref":"t","met":true}]`), nil, row(1, "requirement must be a non-empty string"), 0},
+		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"maybe","ref":"t","met":true}]`), nil, row(1, "evidence must be test, acceptance, probe or none"), 0},
+		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"","met":true}]`), nil, row(1, "a ref is required unless evidence is none"), 0},
+		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"t","met":"true"}]`), nil, row(1, "met must be a boolean"), 0},
+		{approve(`[` + entry("test", "t", "true") + `,{"requirement":"PRIVATE_REVIEW_MARKER"}]`), nil, row(2, "evidence must be test, acceptance, probe or none"), 0},
 		{approve(`[` + entry("none", "", "false") + `]`), nil, notMet, 0},
 		{approve(`[` + entry("test", "t", "false") + `]`), nil, notMet, 0},
 		{approve(`[` + entry("probe", "sh probe.sh", "true") + `]`), nil, noProbe, 0},
