@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-review/review"
 )
@@ -214,4 +215,37 @@ func TestNativeUnreadChangesNoProgressIsBounded(t *testing.T) {
 		t.Fatalf("invalid: %+v", res.Invalid)
 	}
 	eq(t, "no verdict", res.Record.Verdict, "")
+}
+
+// TestExternalCorrectionShowsTheSubmittedVerdictsExample pins the exact feedback after a refused
+// external verdict: the problems, then the valid example of the verdict the submission named
+// (changes for changes; approve for approve, for no verdict and for an unsupported one), then the
+// unchanged closing request.
+func TestExternalCorrectionShowsTheSubmittedVerdictsExample(t *testing.T) {
+	t.Parallel()
+	const (
+		approveJSON = `{"verdict":"approve","findings":[]}`
+		changesJSON = `{"verdict":"changes","cannot_repair":"why scoped repair cannot proceed","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"the concrete defect"}]}`
+		closing     = ". Submit a corrected structured verdict."
+		missing     = `submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was missing. A valid example: ` + approveJSON
+	)
+	for _, tc := range []struct{ name, submitted, want string }{
+		{"changes", `{"verdict":"changes","findings":[{"path":"../outside.txt","line":1,"severity":"blocking","message":"m"}]}`,
+			"Not a valid verdict: ../outside.txt is not a file of the repository. A valid example: " + changesJSON + closing},
+		{"approve", `{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"m"}]}`,
+			"Not a valid verdict: an approve verdict cannot have blocking findings. A valid example: " + approveJSON + closing},
+		{"no verdict", `{"findings":[]}`,
+			"Not a valid verdict: " + missing + ". A valid example: " + approveJSON + closing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(tc.submitted), structured(approveJSON)}}
+			if _, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h); err != nil {
+				t.Fatal(err)
+			}
+			eq(t, "example rounds", len(x.inputs), 2)
+			eq(t, "example feedback", x.inputs[1].Feedback, tc.want)
+		})
+	}
 }

@@ -480,7 +480,7 @@ func (x External) session(ctx context.Context, v *xreview, role project.Role, ev
 				"event": "review_tool_choice", "review": in.Number, "tool": SubmitReviewTool, "mode": "text_fallback",
 				"executor": x.desc.Name, "rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
 			})
-			feedback = "Not a valid verdict: " + strings.Join(problems, "; ") + ". Submit a corrected structured verdict."
+			feedback = "Not a valid verdict: " + strings.Join(problems, "; ") + ". A valid example: " + submitExample(submittedVerdict(res.Structured)) + ". Submit a corrected structured verdict."
 			continue
 		}
 		if verdict.Verdict == "approve" {
@@ -522,6 +522,19 @@ func (x External) verdictOf(r *run, raw json.RawMessage) (*Verdict, []string, er
 		return nil, nil, executor.Fail(executor.ReasonProtocol, "the reviewer's structured output is not a JSON object")
 	}
 	return r.validate(args, nil)
+}
+
+// submittedVerdict reads the verdict a refused structured submission named: "" when it named
+// none or not a string.
+func submittedVerdict(raw json.RawMessage) string {
+	var args struct {
+		Verdict any `json:"verdict"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return ""
+	}
+	v, _ := args.Verdict.(string)
+	return v
 }
 
 func lastUserContent(input []any) string {

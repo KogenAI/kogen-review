@@ -101,6 +101,10 @@ func TestExternalReviewApprovesInItsOwnSession(t *testing.T) {
 	eq(t, "external-approve round role", rounds[0]["role"], any(executor.RoleReview))
 }
 
+// approveExample is the end of every external feedback after a refused approve (or verdictless)
+// submission: the example of an approve submission, then the closing request.
+const approveExample = `. A valid example: {"verdict":"approve","findings":[]}. Submit a corrected structured verdict.`
+
 // TestExternalReviewCorrectsAnInvalidVerdictOnce pins the external verdict rules: an invalid
 // structured verdict is sent back as text up to three times in a row (the native reviewer's cap),
 // the fourth consecutive one ends the review without a verdict (rejected_verdict_exhausted,
@@ -114,7 +118,7 @@ func TestExternalReviewCorrectsAnInvalidVerdictOnce(t *testing.T) {
 	res, err := review.NewExternal(x, externalDescriptor(), 8).Review(context.Background(), in, h)
 	wantError(t, "external-invalid", err, "candidate", "review_invalid")
 	eq(t, "external-invalid rounds", len(x.inputs), 4)
-	const feedback = "Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. Submit a corrected structured verdict."
+	const feedback = "Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. Submit a corrected structured verdict."
 	eq(t, "external-invalid first feedback", x.inputs[0].Feedback, "")
 	for i := 1; i < 4; i++ {
 		eq(t, fmt.Sprintf("external-invalid feedback %d", i), x.inputs[i].Feedback, feedback)
@@ -208,7 +212,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "external-requirements feedback", x.inputs[1].Feedback,
-		`Not a valid verdict: requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it. Submit a corrected structured verdict.`)
+		`Not a valid verdict: requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`+approveExample)
 
 	// A refused verdict lists nothing: the approval that follows may reword its requirement.
 	in, h = newReview(t)
@@ -231,7 +235,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "external-acceptance feedback", x.inputs[1].Feedback,
-		`Not a valid verdict: requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run. Submit a corrected structured verdict.`)
+		`Not a valid verdict: requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run`+approveExample)
 
 	// The locked copy check applies to the external path too: a green acceptance row without
 	// rendered facts is refused naming the obligation, and the corrected row recording the exact
@@ -249,7 +253,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 	}
 	eq(t, "external-locked verdict", ap.Record.Verdict, "approve")
 	eq(t, "external-locked feedback", x.inputs[1].Feedback,
-		"Not a valid verdict: "+lockedRendered("R1", "app dialog")+". Submit a corrected structured verdict.")
+		"Not a valid verdict: "+lockedRendered("R1", "app dialog")+approveExample)
 	reqs, _ = readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))["requirements"].([]any)
 	eq(t, "external-locked record rows", len(reqs), 1)
 	deepEq(t, "external-locked retained rendered", reqs[0].(map[string]any)["rendered"],
@@ -298,7 +302,7 @@ func TestExternalRejectedVerdictRecordsItsProblems(t *testing.T) {
 	eq(t, "rejected-problems allowance events", len(spent), 1)
 	eq(t, "rejected-problems why", spent[0]["why"], any("rejected_verdict"))
 	deepEq(t, "rejected-problems problems", spent[0]["problems"], any([]string{problem}))
-	eq(t, "rejected-problems feedback", x.inputs[1].Feedback, "Not a valid verdict: "+problem+". Submit a corrected structured verdict.")
+	eq(t, "rejected-problems feedback", x.inputs[1].Feedback, "Not a valid verdict: "+problem+approveExample)
 	var shown []string
 	for _, line := range h.progress {
 		if strings.HasPrefix(line, "kogen: review 1: verdict not accepted") {
