@@ -466,14 +466,13 @@ func (x External) session(ctx context.Context, v *xreview, role project.Role, ev
 			return Result{}, err
 		}
 		if problems != nil {
-			if invalid >= 1 {
-				r.sess.Rejected = invalid
+			invalid++
+			r.sess.Rejected = invalid
+			if invalid > rejectedVerdictCap {
 				r.rejectedLine(problems)
 				err := r.invalidStop(problems, "rejected_verdict_exhausted", false)
 				return Result{Invalid: r.invalid}, err
 			}
-			invalid++
-			r.sess.Rejected = invalid
 			r.allowance("rejected_verdict", problems)
 			// An external executor's structured verdict has no API-level tool choice to force: the
 			// correction goes back as text only.

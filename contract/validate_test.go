@@ -616,7 +616,7 @@ func TestValidateRefusalNamesTheOneChangedFileItMatches(t *testing.T) {
 				t.Fatal(err)
 			}
 			deepEq(t, "validate-hint native "+tc.name, problems, []string{tc.want})
-			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(string(raw))}}
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(string(raw)), structured(string(raw)), structured(string(raw))}}
 			_, _ = review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h)
 			if len(x.inputs) < 2 || !strings.Contains(x.inputs[1].Feedback, tc.want+". Submit a corrected structured verdict.") {
 				t.Errorf("validate-hint external %s: feedback does not carry the same problem %q", tc.name, tc.want)

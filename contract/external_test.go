@@ -102,22 +102,55 @@ func TestExternalReviewApprovesInItsOwnSession(t *testing.T) {
 }
 
 // TestExternalReviewCorrectsAnInvalidVerdictOnce pins the external verdict rules: an invalid
-// structured verdict is sent back once as text, a second invalid one ends the review without a
-// verdict (rejected_verdict_exhausted, review.InvalidError) and the Result carries its Invalid
-// (item external-invalid; kogen-build build/k_reviewretry_test.go).
+// structured verdict is sent back as text up to three times in a row (the native reviewer's cap),
+// the fourth consecutive one ends the review without a verdict (rejected_verdict_exhausted,
+// review.InvalidError, count 4) and the Result carries its Invalid; the queued approve is never
+// read (item external-invalid; kogen-build build/k_reviewretry_test.go).
 func TestExternalReviewCorrectsAnInvalidVerdictOnce(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
-	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(`{"verdict":"maybe","findings":[]}`), structured(`{"verdict":"maybe","findings":[]}`)}}
-	res, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h)
+	bad := `{"verdict":"maybe","findings":[]}`
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(bad), structured(bad), structured(bad), structured(bad), structured(`{"verdict":"approve","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 8).Review(context.Background(), in, h)
 	wantError(t, "external-invalid", err, "candidate", "review_invalid")
-	eq(t, "external-invalid rounds", len(x.inputs), 2)
-	eq(t, "external-invalid feedback", x.inputs[1].Feedback,
-		"Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. Submit a corrected structured verdict.")
+	eq(t, "external-invalid rounds", len(x.inputs), 4)
+	const feedback = "Not a valid verdict: submit_review needs verdict (approve or changes) and a findings list; verdict must be approve or changes but was a string with an unsupported value. A valid example: {\"verdict\":\"approve\",\"findings\":[]}. Submit a corrected structured verdict."
+	eq(t, "external-invalid first feedback", x.inputs[0].Feedback, "")
+	for i := 1; i < 4; i++ {
+		eq(t, fmt.Sprintf("external-invalid feedback %d", i), x.inputs[i].Feedback, feedback)
+	}
 	if res.Invalid == nil {
 		t.Fatal("external-invalid: the review's Invalid is missing")
 	}
 	eq(t, "external-invalid reason", res.Invalid.Reason, "rejected_verdict_exhausted")
+	eq(t, "external-invalid count", res.Invalid.RejectedVerdict, 4)
+	eq(t, "external-invalid queued approve left", len(x.results), 1)
+}
+
+// TestExternalThirdRefusedVerdictIsStillCorrected pins that three refused verdicts in a row are
+// each corrected and a valid approve after them is accepted, with a rejected_verdict allowance
+// event numbered 1, 2 and 3.
+func TestExternalThirdRefusedVerdictIsStillCorrected(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{
+		structured(`{"findings":[]}`), structured(`{"findings":[]}`), structured(`{"findings":[]}`), structured(`{"verdict":"approve","findings":[]}`),
+	}}
+	res, err := review.NewExternal(x, externalDescriptor(), 8).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "third-refusal verdict", res.Record.Verdict, "approve")
+	if res.Invalid != nil {
+		t.Fatalf("third-refusal: unexpected Invalid %+v", res.Invalid)
+	}
+	eq(t, "third-refusal rounds", len(x.inputs), 4)
+	var counts []any
+	for _, e := range eventsNamed(t, h, "review_allowance") {
+		eq(t, "third-refusal why", e["why"], any("rejected_verdict"))
+		counts = append(counts, e["rejected_verdicts"])
+	}
+	deepEq(t, "third-refusal counts", counts, []any{1, 2, 3})
 }
 
 // TestExternalReviewStopsAtTheRoundLimit pins the retry boundary after a rejected verdict:
@@ -310,11 +343,11 @@ func TestExternalRejectedVerdictLineNamesTheProblemTotal(t *testing.T) {
 	deepEq(t, "twelve-problems progress", shownRejections(h), []string{"kogen: review 1: verdict not accepted (first of 12 problems): " + first})
 
 	in, h = newReview(t)
-	x = &fakeExecutor{t: t, results: []executor.RoundResult{structured(rejectedRequirements(2)), structured(rejectedRequirements(2))}}
+	x = &fakeExecutor{t: t, results: []executor.RoundResult{structured(rejectedRequirements(2)), structured(rejectedRequirements(2)), structured(rejectedRequirements(2)), structured(rejectedRequirements(2))}}
 	_, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h)
 	wantError(t, "exhausted-external", err, "candidate", "review_invalid")
 	line := "kogen: review 1: verdict not accepted (first of 2 problems): " + first
-	deepEq(t, "exhausted-external progress", shownRejections(h), []string{line, line})
+	deepEq(t, "exhausted-external progress", shownRejections(h), []string{line, line, line, line})
 }
 
 // TestSharedTestSupportRuleOncePerRoute pins that the one-session external task carries the
