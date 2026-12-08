@@ -304,6 +304,11 @@ func structured(text string) executor.RoundResult {
 	return executor.RoundResult{Ending: executor.EndFinish, Structured: json.RawMessage(text)}
 }
 
+// noVerdict is an executor round that ended without submitting a verdict.
+func noVerdict() executor.RoundResult {
+	return executor.RoundResult{Ending: executor.EndNoCall}
+}
+
 // eventsNamed are the run log's events of one kind.
 func eventsNamed(t *testing.T, h *fakeEnv, name string) []map[string]any {
 	t.Helper()

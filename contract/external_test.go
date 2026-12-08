@@ -371,3 +371,104 @@ func TestSharedTestSupportRuleOncePerRoute(t *testing.T) {
 		t.Error("the native instructions do not carry the rule once")
 	}
 }
+
+// TestExternalReviewRemindsOnceAfterARoundWithoutAVerdict pins that the first round of an external
+// review that ends without a verdict is answered with the reviewer reminder as the next round's
+// feedback and a no_tool_turn allowance event (no-tool count 1), and a valid approve after it is
+// accepted (item external-no-verdict).
+func TestExternalReviewRemindsOnceAfterARoundWithoutAVerdict(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{noVerdict(), structured(`{"verdict":"approve","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "no-verdict verdict", res.Record.Verdict, "approve")
+	if res.Invalid != nil {
+		t.Fatalf("no-verdict: unexpected Invalid %+v", res.Invalid)
+	}
+	eq(t, "no-verdict rounds", len(x.inputs), 2)
+	eq(t, "no-verdict first feedback", x.inputs[0].Feedback, "")
+	eq(t, "no-verdict reminder", x.inputs[1].Feedback, "Not a valid verdict: the reviewer ended its round without a verdict. Call submit_review.")
+	events := eventsNamed(t, h, "review_allowance")
+	eq(t, "no-verdict allowance events", len(events), 1)
+	eq(t, "no-verdict why", events[0]["why"], any("no_tool_turn"))
+	eq(t, "no-verdict count", events[0]["no_tool_reminders"], any(1))
+	eq(t, "no-verdict tool choice events", len(eventsNamed(t, h, "review_tool_choice")), 0)
+}
+
+// TestExternalSecondRoundWithoutAVerdictEndsTheReview pins that a second round without a verdict
+// ends the review as candidate/review_invalid with reason executor_no_call and no-tool count 1,
+// without reading the queued approve (item external-no-verdict).
+func TestExternalSecondRoundWithoutAVerdictEndsTheReview(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{noVerdict(), noVerdict(), structured(`{"verdict":"approve","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	wantError(t, "no-verdict-twice", err, "candidate", "review_invalid")
+	eq(t, "no-verdict-twice rounds", len(x.inputs), 2)
+	if res.Invalid == nil {
+		t.Fatal("no-verdict-twice: the review's Invalid is missing")
+	}
+	eq(t, "no-verdict-twice reason", res.Invalid.Reason, "executor_no_call")
+	eq(t, "no-verdict-twice count", res.Invalid.NoToolReminder, 1)
+	eq(t, "no-verdict-twice queued approve left", len(x.results), 1)
+}
+
+// TestExternalReminderAndRefusedVerdictAllowancesAreSeparate pins that a round without a verdict
+// after a refused verdict still gets its reminder, and that neither kind of turn uses up the other's
+// allowance (item external-no-verdict).
+func TestExternalReminderAndRefusedVerdictAllowancesAreSeparate(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(`{"findings":[]}`), noVerdict(), structured(`{"verdict":"approve","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "separate verdict", res.Record.Verdict, "approve")
+	eq(t, "separate rounds", len(x.inputs), 3)
+	if !strings.HasSuffix(x.inputs[2].Feedback, "Call submit_review.") {
+		t.Fatalf("separate: the third round's feedback %q is not the reminder", x.inputs[2].Feedback)
+	}
+	var whys []any
+	for _, e := range eventsNamed(t, h, "review_allowance") {
+		whys = append(whys, e["why"])
+	}
+	deepEq(t, "separate allowance events", whys, []any{"rejected_verdict", "no_tool_turn"})
+}
+
+// TestExternalReminderGrantsNoRoundBeyondTheLimit pins that the round limit is checked before the
+// reminder's round: with a cap of 1 a round without a verdict returns executor.RoundLimit(1) after
+// exactly one round (item external-round-limit).
+func TestExternalReminderGrantsNoRoundBeyondTheLimit(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{noVerdict(), structured(`{"verdict":"approve","findings":[]}`)}}
+	_, err := review.NewExternal(x, externalDescriptor(), 1).Review(context.Background(), in, h)
+	e := wantError(t, "no-verdict-limit", err, "candidate", "executor_round_limit")
+	eq(t, "no-verdict-limit detail", e.Detail, executor.RoundLimit(1).Detail)
+	eq(t, "no-verdict-limit rounds", len(x.inputs), 1)
+}
+
+// A reminder must not consume any of the three refused-verdict corrections.
+func TestExternalReminderDoesNotConsumeRefusedVerdictCorrections(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	bad := structured(`{"findings":[]}`)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{noVerdict(), bad, bad, bad, structured(`{"verdict":"approve","findings":[]}`)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "verdict after reminder and three refusals", res.Record.Verdict, "approve")
+	eq(t, "rounds after reminder and three refusals", len(x.inputs), 5)
+	var whys, counts []any
+	for _, e := range eventsNamed(t, h, "review_allowance") {
+		whys = append(whys, e["why"])
+		counts = append(counts, e["rejected_verdicts"])
+	}
+	deepEq(t, "allowances", whys, []any{"no_tool_turn", "rejected_verdict", "rejected_verdict", "rejected_verdict"})
+	deepEq(t, "refusal counts", counts, []any{0, 1, 2, 3})
+}

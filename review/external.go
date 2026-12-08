@@ -458,8 +458,19 @@ func (x External) session(ctx context.Context, v *xreview, role project.Role, ev
 			return Result{}, err
 		}
 		if res.Ending == executor.EndNoCall {
-			err := r.invalidStop([]string{"the reviewer ended its round without a verdict"}, "executor_no_call", false)
-			return Result{Invalid: r.invalid}, err
+			problems := []string{"the reviewer ended its round without a verdict"}
+			// The first round without a verdict is answered with one reminder, as the native
+			// reviewer's first turn without a tool call is; a second one ends the review. The
+			// reminder has its own count: the refused-verdict corrections are not used up by it.
+			// The round limit is checked at the head of the loop, so a reminder grants no round.
+			if r.sess.NoTool >= 1 {
+				err := r.invalidStop(problems, "executor_no_call", false)
+				return Result{Invalid: r.invalid}, err
+			}
+			r.sess.NoTool++
+			r.allowance("no_tool_turn", nil)
+			feedback = reminderText(problems, nil)
+			continue
 		}
 		verdict, problems, err := x.verdictOf(r, res.Structured)
 		if err != nil {
