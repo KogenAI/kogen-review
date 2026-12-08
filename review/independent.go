@@ -1424,7 +1424,9 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 	var problems []string
 	var findings []map[string]any
 	blocking := 0
-	for _, item := range list {
+	const findingGeneric = "each finding needs path (string), line (integer), severity (blocking or note) and message"
+	named := false
+	for i, item := range list {
 		f, _ := item.(map[string]any)
 		path, pathOK := f["path"].(string)
 		_, lineOK := reviewInteger(f["line"])
@@ -1434,7 +1436,23 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 			blocking++
 		}
 		if f == nil || !pathOK || !lineOK || (severity != "blocking" && severity != "note") || !messageOK {
-			problems = append(problems, "each finding needs path (string), line (integer), severity (blocking or note) and message")
+			if !named {
+				named = true
+				var lead string
+				switch {
+				case f == nil:
+					lead = fmt.Sprintf("finding %d must be a JSON object", i+1)
+				case !pathOK:
+					lead = fmt.Sprintf("finding %d: path must be a string", i+1)
+				case !lineOK:
+					lead = fmt.Sprintf("finding %d: line must be an integer", i+1)
+				case severity != "blocking" && severity != "note":
+					lead = fmt.Sprintf("finding %d: severity must be blocking or note", i+1)
+				default:
+					lead = fmt.Sprintf("finding %d: message must be a string", i+1)
+				}
+				problems = append(problems, lead+"; "+findingGeneric)
+			}
 			continue
 		}
 		clean, ok := r.findingPath(path)
