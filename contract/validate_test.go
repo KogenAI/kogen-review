@@ -269,7 +269,7 @@ func TestValidateJudgesRequirementEvidenceOnTheCurrentTree(t *testing.T) {
 		{"test entry", nil, "", "", approve("test", "TestX"), nil, nil},
 		{"locked copy row omitted", nil, "", lockIntent(declR1, declR2), `{"verdict":"approve","findings":[],"requirements":[{"requirement":"R1","evidence":"test","ref":"t","met":true,"rendered":` + renderedR1 + `}]}`, nil, []string{lockedMissing("R2", "list row")}},
 		{"locked copy rendered on probe", nil, "", lockIntent(declR1), `{"verdict":"approve","findings":[],"requirements":[{"requirement":" r1 ","evidence":"probe","ref":"cat app.txt","met":true,"rendered":` + renderedR1 + `}]}`, withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), nil},
-		{"locked copy probe without rendered", nil, "", lockIntent(declR1), approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), []string{lockedRendered("R1", "app dialog")}},
+		{"locked copy probe without rendered", nil, "", lockIntent(declR1), approve("probe", "cat app.txt"), withOutput("c1", "cat app.txt", "exit status: 0\ncandidate\n"), []string{lockedRendered("R1")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -323,10 +323,10 @@ func lockedMissing(req, surface string) string {
 	return `requirement "` + req + `" is a locked copy obligation of the approved Intent and has no requirements row: add a row for it with eligible evidence, recording in rendered the surface, visible copy, accessible role and accessible name observed at "` + surface + `"`
 }
 
-// lockedRendered is the problem of a locked copy row whose rendered observation is incomplete
-// or does not match the declaration exactly.
-func lockedRendered(req, surface string) string {
-	return `requirement "` + req + `" is a locked copy obligation of the approved Intent: its requirements row must record in rendered the surface, visible copy, accessible role and accessible name observed at "` + surface + `" together, exactly as strings; observe the candidate at that surface and record what the cited evidence shows, not the approved expectations`
+// lockedRendered is the problem of a locked copy row that records no rendered observation: it
+// names all four facts as missing, and no approved value.
+func lockedRendered(req string) string {
+	return `requirement "` + req + `" is a locked copy obligation of the approved Intent: its requirements row records rendered facts that do not match the declaration: surface is missing, copy is missing, role is missing, name is missing; observe the candidate at that surface and record what the cited evidence shows, not the approved expectations`
 }
 
 // Recorded references use retained observations, not tokens found in conversation text.

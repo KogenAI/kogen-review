@@ -100,22 +100,31 @@ func lockedCopyProblems(verdict, text string, groups []Requirement) []string {
 			problems = append(problems, `requirement "`+d.Requirement+`" is a locked copy obligation of the approved Intent and has no requirements row: add a row for it with eligible evidence, recording in rendered the surface, visible copy, accessible role and accessible name observed at "`+d.Surface+`"`)
 			continue
 		}
-		if !renderedFactsMatch(groups[at].Rendered, d) {
-			problems = append(problems, `requirement "`+d.Requirement+`" is a locked copy obligation of the approved Intent: its requirements row must record in rendered the surface, visible copy, accessible role and accessible name observed at "`+d.Surface+`" together, exactly as strings; observe the candidate at that surface and record what the cited evidence shows, not the approved expectations`)
+		if mismatched := renderedFactMismatches(groups[at].Rendered, d); len(mismatched) > 0 {
+			problems = append(problems, `requirement "`+d.Requirement+`" is a locked copy obligation of the approved Intent: its requirements row records rendered facts that do not match the declaration: `+strings.Join(mismatched, ", ")+`; observe the candidate at that surface and record what the cited evidence shows, not the approved expectations`)
 		}
 	}
 	return problems
 }
 
-// renderedFactsMatch reports whether one row's rendered observation records all four declared
-// facts as exact strings: no trimming, case folding or normalization, and no fact taken from
-// another row.
-func renderedFactsMatch(rendered map[string]any, d lockedCopy) bool {
-	for field, want := range map[string]string{"surface": d.Surface, "copy": d.Copy, "role": d.Role, "name": d.Name} {
-		got, ok := rendered[field].(string)
-		if !ok || got != want {
-			return false
+// renderedFactMismatches names, in the fixed order surface, copy, role, name, each declared fact
+// the row's rendered observation does not record exactly: `<field> is missing`, `<field> is not a
+// string` or `<field> differs from the declaration`. It is empty when all four facts match as exact
+// strings (no trimming, case folding or normalization, no fact taken from another row) and never
+// contains a declared value.
+func renderedFactMismatches(rendered map[string]any, d lockedCopy) []string {
+	var out []string
+	for _, f := range []struct{ field, want string }{{"surface", d.Surface}, {"copy", d.Copy}, {"role", d.Role}, {"name", d.Name}} {
+		v, present := rendered[f.field]
+		got, isString := v.(string)
+		switch {
+		case !present:
+			out = append(out, f.field+" is missing")
+		case !isString:
+			out = append(out, f.field+" is not a string")
+		case got != f.want:
+			out = append(out, f.field+" differs from the declaration")
 		}
 	}
-	return true
+	return out
 }

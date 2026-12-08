@@ -253,7 +253,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 	}
 	eq(t, "external-locked verdict", ap.Record.Verdict, "approve")
 	eq(t, "external-locked feedback", x.inputs[1].Feedback,
-		toldProblem(lockedRendered("R1", "app dialog"))+approveExample)
+		toldProblem(lockedRendered("R1"))+approveExample)
 	reqs, _ = readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))["requirements"].([]any)
 	eq(t, "external-locked record rows", len(reqs), 1)
 	deepEq(t, "external-locked retained rendered", reqs[0].(map[string]any)["rendered"],
