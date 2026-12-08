@@ -1,0 +1,23 @@
+package review
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestReminderCapProbe(t *testing.T) {
+	var problems []string
+	b, err := os.ReadFile(os.Getenv("REMINDER_PROBLEMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &problems); err != nil {
+		t.Fatal(err)
+	}
+	got := reminderText(problems, nil)
+	if err := os.WriteFile(os.Getenv("REMINDER_OUT"), []byte(base64.StdEncoding.EncodeToString([]byte(got))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

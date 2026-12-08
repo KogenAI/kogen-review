@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestReminderToolForcesReadFileWhilePartUnread(t *testing.T) {
@@ -48,5 +49,46 @@ func TestReminderTextNamesAtMostEightUnreadIDsButStatesFullCount(t *testing.T) {
 		if strings.Contains(got, id) {
 			t.Fatalf("reminderText names %s beyond the cap of 8: %q", id, got)
 		}
+	}
+}
+
+func TestReminderTextCapsProblems(t *testing.T) {
+	short := make([]string, 12)
+	for i := range short {
+		short[i] = fmt.Sprintf("P%02d", i+1)
+	}
+	type testCase struct {
+		name     string
+		problems []string
+		list     string
+	}
+	tests := []testCase{
+		{"twelve short problems", short, strings.Join(short[:10], "; ") + "; 12 problems total"},
+		{"one long problem", []string{strings.Repeat("Z", 300) + strings.Repeat("Y", 700)}, strings.Repeat("Z", 300)},
+		{"multi-byte problem", []string{strings.Repeat("é", 300) + strings.Repeat("ü", 100)}, strings.Repeat("é", 300)},
+		{"nine problems", short[:9], strings.Join(short[:9], "; ")},
+		{"eleven problems", short[:11], strings.Join(short[:10], "; ") + "; 11 problems total"},
+	}
+	ten := make([]string, 10)
+	for i := range ten {
+		ten[i] = strings.Repeat("Z", 300)
+	}
+	tests = append(tests, testCase{"ten full problems", ten, strings.Join(ten, "; ")})
+	for _, n := range []int{299, 301} {
+		tests = append(tests, testCase{
+			fmt.Sprintf("%d runes", n), []string{strings.Repeat("Z", n)}, strings.Repeat("Z", min(n, 300)),
+		})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := reminderText(tt.problems, nil)
+			want := "Not a valid verdict: " + tt.list + ". Call submit_review."
+			if got != want {
+				t.Fatalf("reminderText = %q, want %q", got, want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatal("reminderText is not valid UTF-8")
+			}
+		})
 	}
 }

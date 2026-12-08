@@ -22,7 +22,12 @@ func reminderTool(unread []string) string {
 func reminderText(problems, unread []string) string {
 	text := ""
 	if len(problems) > 0 {
-		text = "Not a valid verdict: " + strings.Join(problems, "; ") + ". "
+		kept := cappedProblems(problems)
+		list := strings.Join(kept, "; ")
+		if len(problems) > len(kept) {
+			list += fmt.Sprintf("; %d problems total", len(problems))
+		}
+		text = "Not a valid verdict: " + list + ". "
 	}
 	if len(unread) == 0 {
 		return text + "Call submit_review."
