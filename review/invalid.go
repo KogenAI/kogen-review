@@ -38,6 +38,20 @@ func cutRunes(s string, n int) string {
 	return s
 }
 
+// cappedProblems returns the first recordedProblemLines problems, each cut at
+// recordedProblemRunes runes with no marker: the list the review_allowance event records and
+// the external correction tells.
+func cappedProblems(problems []string) []string {
+	kept := make([]string, 0, min(len(problems), recordedProblemLines))
+	for i, p := range problems {
+		if i == recordedProblemLines {
+			break
+		}
+		kept = append(kept, cutRunes(p, recordedProblemRunes))
+	}
+	return kept
+}
+
 // progressMarker ends a progress problem that was cut.
 const progressMarker = " ..."
 
@@ -120,14 +134,7 @@ func (r *run) allowance(why string, problems []string) {
 		"rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
 	}
 	if why == "rejected_verdict" {
-		kept := make([]string, 0, recordedProblemLines)
-		for i, p := range problems {
-			if i == recordedProblemLines {
-				break
-			}
-			kept = append(kept, cutRunes(p, recordedProblemRunes))
-		}
-		event["problems"] = kept
+		event["problems"] = cappedProblems(problems)
 		r.env.Event(event)
 		r.rejectedLine(problems)
 		return

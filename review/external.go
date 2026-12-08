@@ -491,7 +491,7 @@ func (x External) session(ctx context.Context, v *xreview, role project.Role, ev
 				"event": "review_tool_choice", "review": in.Number, "tool": SubmitReviewTool, "mode": "text_fallback",
 				"executor": x.desc.Name, "rejected_verdicts": r.sess.Rejected, "no_tool_reminders": r.sess.NoTool,
 			})
-			feedback = "Not a valid verdict: " + strings.Join(problems, "; ") + ". A valid example: " + submitExample(submittedVerdict(res.Structured)) + ". Submit a corrected structured verdict."
+			feedback = "Not a valid verdict: " + strings.Join(cappedProblems(problems), "; ") + ". A valid example: " + submitExample(submittedVerdict(res.Structured)) + ". Submit a corrected structured verdict."
 			continue
 		}
 		if verdict.Verdict == "approve" {

@@ -235,7 +235,7 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "external-acceptance feedback", x.inputs[1].Feedback,
-		`Not a valid verdict: requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run`+approveExample)
+		toldProblem(`requirement "R1" cites acceptance "S", which did not run on the current tree (not_run): naming a scenario is not evidence; cite a probe you ran with shell on the current tree that exercises the requirement, or, when nothing can verify it here, submit changes with a blocking finding that quotes the requirement and says its verification could not run`)+approveExample)
 
 	// The locked copy check applies to the external path too: a green acceptance row without
 	// rendered facts is refused naming the obligation, and the corrected row recording the exact
@@ -253,11 +253,72 @@ func TestExternalReviewRequirementsSkipTheProbeCheck(t *testing.T) {
 	}
 	eq(t, "external-locked verdict", ap.Record.Verdict, "approve")
 	eq(t, "external-locked feedback", x.inputs[1].Feedback,
-		"Not a valid verdict: "+lockedRendered("R1", "app dialog")+approveExample)
+		toldProblem(lockedRendered("R1", "app dialog"))+approveExample)
 	reqs, _ = readJSON(t, filepath.Join(in.Run.Dir, review.File(1)))["requirements"].([]any)
 	eq(t, "external-locked record rows", len(reqs), 1)
 	deepEq(t, "external-locked retained rendered", reqs[0].(map[string]any)["rendered"],
 		map[string]any{"surface": "app dialog", "copy": "Save", "role": "button", "name": "Save"})
+}
+
+// toldProblem is the correction text of one refused problem: the problem cut at 300 runes, as
+// the review_allowance event records it, after the fixed opening.
+func toldProblem(problem string) string {
+	if r := []rune(problem); len(r) > 300 {
+		problem = string(r[:300])
+	}
+	return "Not a valid verdict: " + problem
+}
+
+// TestExternalCorrectionTellsTheRecordedProblems pins that the correction of a refused external
+// verdict tells the problems the review_allowance event records: the first 10, each cut at 300
+// runes with no marker.
+func TestExternalCorrectionTellsTheRecordedProblems(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		count, runes int
+	}{
+		{"one problem of 500 runes", 1, 500},
+		{"twelve problems", 12, 100},
+		{"twelve problems of 400 runes", 12, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, h := newReview(t)
+			var reqs []string
+			for i := 1; i <= tc.count; i++ {
+				name := fmt.Sprintf("R%d", i)
+				name += strings.Repeat("é", tc.runes-len([]rune(name))-len([]rune(`requirement "" is not met: repair it, or submit changes with a blocking finding that quotes it`)))
+				reqs = append(reqs, fmt.Sprintf(`{"requirement":%q,"evidence":"none","ref":"","met":false}`, name))
+			}
+			bad := `{"verdict":"approve","findings":[],"requirements":[` + strings.Join(reqs, ",") + `]}`
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(bad), structured(`{"verdict":"approve","findings":[]}`)}}
+			if _, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h); err != nil {
+				t.Fatal(err)
+			}
+			spent := eventsNamed(t, h, "review_allowance")
+			eq(t, "allowance events", len(spent), 1)
+			recorded, _ := spent[0]["problems"].([]string)
+			want := min(tc.count, 10)
+			eq(t, "recorded problems", len(recorded), want)
+			feedback := x.inputs[1].Feedback
+			body, ok := strings.CutPrefix(feedback, "Not a valid verdict: ")
+			if !ok {
+				t.Fatalf("feedback: %q", feedback)
+			}
+			body, ok = strings.CutSuffix(body, approveExample)
+			if !ok {
+				t.Fatalf("feedback: %q", feedback)
+			}
+			told := strings.Split(body, "; ")
+			deepEq(t, "told equals recorded", told, recorded)
+			for i, p := range told {
+				eq(t, "told problem runes", len([]rune(p)), min(tc.runes, 300))
+				if !strings.HasPrefix(p, fmt.Sprintf(`requirement "R%d`, i+1)) {
+					t.Errorf("problem %d: %q", i+1, p)
+				}
+			}
+		})
+	}
 }
 
 // TestExternalRepairFeedbackListsRequirements pins that the executor's feedback after the
