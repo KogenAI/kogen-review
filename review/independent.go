@@ -1716,7 +1716,7 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 		switch {
 		case m == nil:
 			why = "a row must be a JSON object"
-		case !textOK || text == "":
+		case !textOK || strings.TrimSpace(text) == "":
 			why = "requirement must be a non-empty string"
 		case !known:
 			why = "evidence must be test, acceptance, probe or none"

@@ -671,3 +671,90 @@ func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
 		})
 	}
 }
+
+// TestExternalRefusesARequirementWithABlankText pins the correction route and
+// preservation of the corrected requirement without retaining refused rows.
+func TestExternalRefusesARequirementWithABlankText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, verdict, blank string
+		row                  int
+	}{
+		{"approve spaces", "approve", "   ", 1},
+		{"changes tab and newline", "changes", "\t\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			entry := func(text string) review.Requirement {
+				return review.Requirement{Requirement: text, Evidence: "test", Ref: "t", Met: true}
+			}
+			reqs := []review.Requirement{entry(tc.blank)}
+			if tc.row == 2 {
+				reqs = append([]review.Requirement{entry("Totals are rounded")}, reqs...)
+			}
+			args := map[string]any{"verdict": tc.verdict, "findings": []any{}, "requirements": reqs}
+			if tc.verdict == "changes" {
+				args["cannot_repair"] = "scoped repair cannot proceed"
+				args["findings"] = []any{map[string]any{"path": "app.txt", "line": 1, "severity": "blocking", "message": "the defect"}}
+			}
+			encode := func() executor.RoundResult {
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return structured(string(raw))
+			}
+			bad := encode()
+			want := []review.Requirement{entry("  Totals are rounded  ")}
+			args["requirements"] = want
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{bad, encode()}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			if tc.verdict == "changes" {
+				wantError(t, "corrected changes", err, "candidate", "review_blocked")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if len(x.inputs) != 2 {
+				t.Fatalf("rounds: got %d, want 2", len(x.inputs))
+			}
+			if res.Invalid != nil {
+				t.Fatalf("unexpected invalid: %+v", res.Invalid)
+			}
+			eq(t, "corrected verdict", res.Record.Verdict, tc.verdict)
+			raw, err := os.ReadFile(filepath.Join(in.Run.Dir, review.File(1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var retained struct {
+				Requirements []review.Requirement `json:"requirements"`
+			}
+			if err := json.Unmarshal(raw, &retained); err != nil {
+				t.Fatal(err)
+			}
+			deepEq(t, "only corrected requirements retained", retained.Requirements, want)
+			problem := fmt.Sprintf("requirements row %d: requirement must be a non-empty string", tc.row)
+			shown := shownRejections(h)
+			if len(shown) != 1 || !strings.HasPrefix(shown[0], "kogen: review 1: verdict not accepted: "+problem) {
+				t.Fatalf("refusal progress: %v", shown)
+			}
+			feedback := x.inputs[1].Feedback
+			if !strings.HasPrefix(feedback, "Not a valid verdict: "+problem+"; requirements must be a JSON array") || !strings.Contains(feedback, ". A valid example: ") {
+				t.Fatalf("correction feedback: %s", feedback)
+			}
+			if tc.row == 2 {
+				for _, text := range []string{shown[0], feedback} {
+					if strings.Contains(text, "requirements row 1") || strings.Contains(text, "Totals are rounded") {
+						t.Fatalf("valid first row blamed: %s", text)
+					}
+				}
+			}
+			spent := eventsNamed(t, h, "review_allowance")
+			if len(spent) != 1 {
+				t.Fatalf("allowance events: %v", spent)
+			}
+			eq(t, "rejection reason", spent[0]["why"], any("rejected_verdict"))
+			eq(t, "rejection count", spent[0]["rejected_verdicts"], any(1))
+		})
+	}
+}

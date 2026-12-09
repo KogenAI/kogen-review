@@ -183,6 +183,8 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		{approve(`["PRIVATE_REVIEW_MARKER"]`), nil, row(1, "a row must be a JSON object"), 0},
 		{approve(`[{"evidence":"test","ref":"t","met":true}]`), nil, row(1, "requirement must be a non-empty string"), 0},
 		{approve(`[{"requirement":"","evidence":"test","ref":"t","met":true}]`), nil, row(1, "requirement must be a non-empty string"), 0},
+		{approve(`[{"requirement":" \t\n","evidence":"test","ref":"t","met":true}]`), nil, row(1, "requirement must be a non-empty string"), 0},
+		{approve(`[{"requirement":"  Totals are rounded  ","evidence":"test","ref":"t","met":true}]`), nil, "", 1},
 		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"maybe","ref":"t","met":true}]`), nil, row(1, "evidence must be test, acceptance, probe or none"), 0},
 		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"","met":true}]`), nil, row(1, "a ref is required unless evidence is none"), 0},
 		{approve(`[{"requirement":"PRIVATE_REVIEW_MARKER","evidence":"test","ref":"t","met":"true"}]`), nil, row(1, "met must be a boolean"), 0},
