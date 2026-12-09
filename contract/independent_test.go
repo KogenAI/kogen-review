@@ -767,16 +767,16 @@ func TestIndependentReviewHandsOnCollapsedBoundedFindings(t *testing.T) {
 	add := func(i int) {
 		items = append(items, fmt.Sprintf(`{"path":"app.txt","line":%d,"severity":"blocking","message":"The approved Intent excludes the required edit: defect %d"}`, i, i))
 	}
-	add(0)
-	add(0)
-	for i := 1; i <= 60; i++ {
+	add(1)
+	add(1)
+	for i := 2; i <= 61; i++ {
 		add(i)
 	}
 	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","cannot_repair":"The approved Intent excludes the required edit","findings":[` + strings.Join(items, ",") + `]}`)}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	e := wantError(t, "independent-findings", err, "candidate", "review_blocked")
 	var want []string
-	for i := 0; i < 50; i++ {
+	for i := 1; i <= 50; i++ {
 		want = append(want, fmt.Sprintf("review: app.txt:%d: The approved Intent excludes the required edit: defect %d", i, i))
 	}
 	deepEq(t, "independent-findings lines", e.Lines, want)

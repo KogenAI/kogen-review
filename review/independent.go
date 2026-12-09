@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1429,7 +1430,7 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 	for i, item := range list {
 		f, _ := item.(map[string]any)
 		path, pathOK := f["path"].(string)
-		_, lineOK := reviewInteger(f["line"])
+		line, lineOK := reviewInteger(f["line"])
 		severity, _ := f["severity"].(string)
 		_, messageOK := f["message"].(string)
 		if f != nil && f["severity"] == "blocking" {
@@ -1458,6 +1459,10 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		clean, ok := r.findingPath(path)
 		if !ok {
 			problems = append(problems, path+" is not a file of the repository"+r.pathHint(path))
+			continue
+		}
+		if line < 1 {
+			problems = append(problems, path+": line must be 1 or more")
 			continue
 		}
 		if rp := r.ruleProblem(f); rp != nil {
@@ -2184,7 +2189,19 @@ func reviewInteger(v any) (int64, bool) {
 	case int:
 		return int64(n), true
 	case json.Number:
-		return 0, !strings.ContainsAny(n.String(), ".eE")
+		text := n.String()
+		if strings.ContainsAny(text, ".eE") {
+			return 0, false
+		}
+		value, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			// An integer beyond int64 keeps its sign.
+			if strings.HasPrefix(text, "-") {
+				return math.MinInt64, true
+			}
+			return math.MaxInt64, true
+		}
+		return value, true
 	}
 	return 0, false
 }
