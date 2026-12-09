@@ -610,13 +610,13 @@ func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			in, h := newReview(t)
-			finding := map[string]any{"path": "app.txt", "line": 3, "severity": tc.severity, "message": tc.message}
+			finding := map[string]any{"path": "app.txt", "line": 1, "severity": tc.severity, "message": tc.message}
 			findings := []any{finding}
 			if tc.mixed {
 				findings = append(findings, map[string]any{"path": "app.txt", "line": 9, "severity": "blocking", "message": 5})
 			}
 			if tc.verdict == "changes" && tc.severity == "note" {
-				findings = append(findings, map[string]any{"path": "app.txt", "line": 4, "severity": "blocking", "message": "the defect"})
+				findings = append(findings, map[string]any{"path": "app.txt", "line": 1, "severity": "blocking", "message": "the defect"})
 			}
 			args := map[string]any{"verdict": tc.verdict, "findings": findings}
 			if tc.verdict == "changes" {
@@ -650,7 +650,7 @@ func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
 			}
 			eq(t, "corrected verdict", res.Record.Verdict, "approve")
 			eq(t, "corrected findings", len(res.Record.Findings), 0)
-			problems := []string{"app.txt:3: message is empty"}
+			problems := []string{"app.txt:1: message is empty"}
 			prefix := "kogen: review 1: verdict not accepted: "
 			if tc.mixed {
 				problems = append(problems, shape)
@@ -868,6 +868,77 @@ func TestExternalRefusesARequirementWithABlankRef(t *testing.T) {
 			}
 			eq(t, "rejection reason", spent[0]["why"], any("rejected_verdict"))
 			eq(t, "rejection count", spent[0]["rejected_verdicts"], any(1))
+		})
+	}
+}
+
+func TestExternalRefusesAFindingPastTheEndOfItsFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text, verdict, severity string
+		line, count                   int
+		mixed, accepted               bool
+	}{
+		{"blocking", strings.Repeat("code\n", 20), "changes", "blocking", 21, 20, false, false},
+		{"note", strings.TrimSuffix(strings.Repeat("code\n", 20), "\n"), "approve", "note", 500, 20, false, false},
+		{"changes note", strings.Repeat("code\n", 20), "changes", "note", 21, 20, true, false},
+		{"approve blocking", strings.Repeat("code\n", 20), "approve", "blocking", 21, 20, false, false},
+		{"mixed", strings.Repeat("code\n", 20), "changes", "blocking", 40, 20, true, false},
+		{"last newline", strings.Repeat("code\n", 20), "changes", "blocking", 20, 20, false, true},
+		{"last no newline", strings.TrimSuffix(strings.Repeat("code\n", 20), "\n"), "changes", "blocking", 20, 20, false, true},
+		{"empty", "", "approve", "note", 1, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), tc.text)
+			tree, err := in.Candidate.Repo.Tree(in.Candidate.Start, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Candidate.Tree, in.Evidence.Pass.Tree = tree, tree
+			findings := []any{map[string]any{"path": "app.txt", "line": tc.line, "severity": tc.severity, "message": "outside"}}
+			if tc.mixed {
+				findings = append([]any{map[string]any{"path": "app.txt", "line": 3, "severity": "blocking", "message": "inside"}}, findings...)
+			}
+			raw, err := json.Marshal(map[string]any{"verdict": tc.verdict, "cannot_repair": "scoped repair cannot proceed", "findings": findings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(`{"verdict":"approve","findings":[]}`)}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			if tc.accepted {
+				wantError(t, "accepted blocking finding", err, "candidate", "review_blocked")
+				eq(t, "rounds", len(x.inputs), 1)
+				eq(t, "recorded findings", len(res.Record.Findings), 1)
+				eq(t, "last line", res.Record.Findings[0]["line"], any(json.Number(fmt.Sprint(tc.line))))
+				eq(t, "rejections", len(shownRejections(h)), 0)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(x.inputs) != 2 || res.Invalid != nil {
+				t.Fatalf("correction: rounds=%d invalid=%+v", len(x.inputs), res.Invalid)
+			}
+			eq(t, "corrected verdict", res.Record.Verdict, "approve")
+			eq(t, "no refused findings recorded", len(res.Record.Findings), 0)
+			problem := fmt.Sprintf("app.txt:%d: line is past the end of the file, which has %d lines", tc.line, tc.count)
+			problems := []string{problem}
+			prefix := "kogen: review 1: verdict not accepted: "
+			if tc.verdict == "approve" && tc.severity == "blocking" {
+				problems = append(problems, "an approve verdict cannot have blocking findings")
+				prefix = "kogen: review 1: verdict not accepted (first of 2 problems): "
+			}
+			deepEq(t, "progress", shownRejections(h), []string{prefix + problem})
+			if !strings.HasPrefix(x.inputs[1].Feedback, "Not a valid verdict: "+strings.Join(problems, "; ")+".") {
+				t.Fatalf("feedback: %s", x.inputs[1].Feedback)
+			}
+			events := eventsNamed(t, h, "review_allowance")
+			if len(events) != 1 {
+				t.Fatalf("rejections: %v", events)
+			}
+			deepEq(t, "only invalid findings named", events[0]["problems"], any(problems))
 		})
 	}
 }

@@ -536,6 +536,7 @@ func TestValidateCollapsesDuplicateFindings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			in, h := newReview(t)
+			writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), strings.Repeat("candidate\n", 60))
 			args := decodeArgs(t, `{"verdict":"`+tc.verdict+`","findings":[`+tc.findings+`]}`)
 			if tc.verdict == "changes" {
 				args["cannot_repair"] = "app.txt is protected"

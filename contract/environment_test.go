@@ -94,7 +94,7 @@ requirement "R1" cites probe "`+refusedCommand+`", which is unrun-by-environment
 	// The same environment on a blocked review, with limitations [] when nothing was refused.
 	in, h = newReview(t)
 	restricted(&in, &asked)
-	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`)}
+	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`)}
 	res, err = review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "environment blocked", err, "candidate", "review_blocked")
 	deepEq(t, "environment blocked result", res.Environment, &review.Environment{ReviewerRestricted: true, Restriction: "fixture sandbox", Limitations: []review.Limitation{}})

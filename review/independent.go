@@ -1469,6 +1469,16 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 			problems = append(problems, fmt.Sprintf("%s:%d: message is empty", path, line))
 			continue
 		}
+		if data, err := os.ReadFile(filepath.Join(r.in.Candidate.Root, filepath.FromSlash(clean))); err == nil {
+			lines := bytes.Count(data, []byte("\n"))
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				lines++
+			}
+			if line > int64(lines) {
+				problems = append(problems, fmt.Sprintf("%s:%d: line is past the end of the file, which has %d lines", path, line, lines))
+				continue
+			}
+		}
 		if rp := r.ruleProblem(f); rp != nil {
 			problems = append(problems, rp...)
 			continue

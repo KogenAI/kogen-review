@@ -110,11 +110,11 @@ func TestIndependentReviewApprovesTheGreenPass(t *testing.T) {
 func TestIndependentReviewChangesIsTheReviewBlockedStop(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
-	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":2,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`)}
+	h.answers = []*provider.Response{submitReview(`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is in app.txt, which is protected by the approved baseline."}],"cannot_repair":"The required correction is in app.txt, which is protected by the approved baseline."}`)}
 	res, err := review.Independent{}.Review(context.Background(), in, h)
 	e := wantError(t, "independent-blocked", err, "candidate", "review_blocked")
 	eq(t, "independent-blocked exit", e.Exit, 1)
-	deepEq(t, "independent-blocked lines", e.Lines, []string{"review: app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
+	deepEq(t, "independent-blocked lines", e.Lines, []string{"review: app.txt:1: The required correction is in app.txt, which is protected by the approved baseline."})
 	eq(t, "independent-blocked last review", h.last.Verdict, "changes")
 	eq(t, "independent-blocked result verdict", res.Record.Verdict, "changes")
 	eq(t, "independent-blocked result findings", len(res.Record.Findings), 1)
@@ -126,14 +126,14 @@ func TestIndependentReviewChangesIsTheReviewBlockedStop(t *testing.T) {
 	}
 	eq(t, "independent-blocked session verdict", s.Verdict.Verdict, "changes")
 	eq(t, "independent-blocked session tree", s.Tree, greenTree)
-	deepEq(t, "review-account session blockers", s.Blockers, []string{"app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
+	deepEq(t, "review-account session blockers", s.Blockers, []string{"app.txt:1: The required correction is in app.txt, which is protected by the approved baseline."})
 	acct := res.Account
 	if acct == nil {
 		t.Fatal("review-account: the blocked review has no Account")
 	}
 	eq(t, "review-account blocked requests", acct.Review.Requests, 1)
 	eq(t, "review-account blockers", acct.Effect.Blockers, 1)
-	deepEq(t, "review-account defects", acct.Effect.Defects, []string{"app.txt:2: The required correction is in app.txt, which is protected by the approved baseline."})
+	deepEq(t, "review-account defects", acct.Effect.Defects, []string{"app.txt:1: The required correction is in app.txt, which is protected by the approved baseline."})
 	eq(t, "review-account first tree green", acct.Effect.FirstTreeGreen, false)
 }
 
@@ -763,6 +763,12 @@ func TestIndependentApprovalWithoutFindingsNeedsNoSecondRequest(t *testing.T) {
 func TestIndependentReviewHandsOnCollapsedBoundedFindings(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
+	writeFile(t, filepath.Join(in.Candidate.Root, "app.txt"), strings.Repeat("candidate\n", 61))
+	tree, err := in.Candidate.Repo.Tree(in.Candidate.Start, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Candidate.Tree, in.Evidence.Pass.Tree = tree, tree
 	var items []string
 	add := func(i int) {
 		items = append(items, fmt.Sprintf(`{"path":"app.txt","line":%d,"severity":"blocking","message":"The approved Intent excludes the required edit: defect %d"}`, i, i))
