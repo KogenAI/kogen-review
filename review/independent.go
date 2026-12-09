@@ -1553,6 +1553,13 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 			if reason == "" {
 				return nil, []string{"Findings alone do not stop native Review. Repair supported defects within the approved Intent using the review tools. If repair cannot proceed, supply the concrete reason in cannot_repair and include it in a blocking path/line finding."}, 0, nil
 			}
+			lowered := strings.ToLower(reason)
+			if !slices.ContainsFunc(findings, func(f map[string]any) bool {
+				message, _ := f["message"].(string)
+				return f["severity"] == "blocking" && strings.Contains(strings.ToLower(message), lowered)
+			}) {
+				return nil, []string{"The cannot_repair reason must be included in a blocking finding: put the same concrete reason in the message of a blocking path/line finding."}, 0, nil
+			}
 		}
 	}
 	for _, q := range requirements {

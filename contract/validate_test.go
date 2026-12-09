@@ -33,6 +33,7 @@ func decodeArgs(t *testing.T, text string) map[string]any {
 // TestReviewValidateAcceptanceSet).
 func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 	t.Parallel()
+	const needInFinding = "The cannot_repair reason must be included in a blocking finding: put the same concrete reason in the message of a blocking path/line finding."
 	const needBoundary = "Findings alone do not stop native Review. Repair supported defects within the approved Intent using the review tools. If repair cannot proceed, supply the concrete reason in cannot_repair and include it in a blocking path/line finding."
 	const need = "submit_review needs verdict (approve or changes) and a findings list; "
 	// A missing or mis-typed verdict/findings refusal also shows a minimal valid example call.
@@ -58,7 +59,8 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 		{`{"verdict":"PRIVATE_REVIEW_MARKER","findings":[]}`, false, need + "verdict must be approve or changes but was a string with an unsupported value"},
 		{`{}`, false, need + "verdict must be approve or changes but was missing; findings must be a JSON array of objects but was missing"},
 		{`{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needBoundary},
-		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, true, ""},
+		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needInFinding},
+		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong: APP.TXT is protected"}]}`, true, ""},
 		{`{"verdict":"approve","cannot_repair":"app.txt is protected","findings":[]}`, false, "cannot_repair belongs only on a changes verdict"},
 		{`{"verdict":"changes","findings":[]}`, false, "a changes verdict needs at least one blocking finding"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "an approve verdict cannot have blocking findings"},

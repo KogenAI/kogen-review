@@ -9,11 +9,13 @@ import (
 func TestValidateStructuredRepairBoundary(t *testing.T) {
 	const reason = "app.txt is protected by the approved baseline; fixing this defect requires editing it."
 	const finding = `{"path":"app.txt","line":1,"severity":"blocking","message":"The incorrect output needs a correction in this file, but the approved protection forbids that edit."}`
+	const quoted = `{"path":"app.txt","line":1,"severity":"blocking","message":"` + reason + ` Nothing was edited."}`
 	cases := []struct {
 		name, args string
 		accepted   bool
 	}{
-		{"paraphrase", `{"verdict":"changes","cannot_repair":"` + reason + `","findings":[` + finding + `]}`, true},
+		{"paraphrase", `{"verdict":"changes","cannot_repair":"` + reason + `","findings":[` + finding + `]}`, false},
+		{"quoted", `{"verdict":"changes","cannot_repair":"` + reason + `","findings":[` + quoted + `]}`, true},
 		{"absent reason", `{"verdict":"changes","findings":[` + finding + `]}`, false},
 		{"empty reason", `{"verdict":"changes","cannot_repair":"","findings":[` + finding + `]}`, false},
 		{"whitespace reason", `{"verdict":"changes","cannot_repair":"  ","findings":[` + finding + `]}`, false},
@@ -37,7 +39,7 @@ func TestValidateStructuredRepairBoundary(t *testing.T) {
 				if verdict.Verdict != "changes" || verdict.CannotRepair != reason {
 					t.Fatalf("unexpected verdict: %+v", verdict)
 				}
-				deepEq(t, "preserved findings", verdict.Findings, []map[string]any{decodeArgs(t, finding)})
+				deepEq(t, "preserved findings", verdict.Findings, []map[string]any{decodeArgs(t, quoted)})
 			} else if verdict != nil || len(problems) == 0 {
 				t.Fatalf("expected rejection, got %v, %v", verdict, problems)
 			}

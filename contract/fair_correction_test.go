@@ -138,7 +138,7 @@ func TestNativeUnreadPartsProgressIsExempt(t *testing.T) {
 		writeFile(t, filepath.Join(in.Candidate.Root, p), "candidate "+name+"\n")
 		h.parts = append(h.parts, p)
 	}
-	const changes = `{"verdict":"changes","cannot_repair":"The required correction is protected by the approved baseline.","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is protected."}]}`
+	const changes = `{"verdict":"changes","cannot_repair":"The required correction is protected by the approved baseline.","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"The required correction is protected by the approved baseline."}]}`
 	read := func(name string) *provider.Response {
 		return answer(call("read-"+name, "read_file", `{"path":"part-`+name+`.txt"}`))
 	}
