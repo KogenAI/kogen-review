@@ -758,3 +758,116 @@ func TestExternalRefusesARequirementWithABlankText(t *testing.T) {
 		})
 	}
 }
+
+// TestExternalRefusesARequirementWithABlankRef pins the correction route and
+// preservation of the corrected requirement without retaining refused rows.
+func TestExternalRefusesARequirementWithABlankRef(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, verdict, evidence, blank string
+		laterBad                       bool
+		row                            int
+	}{
+		{"approve spaces", "approve", "test", "   ", false, 1},
+		{"approve tab second row", "approve", "acceptance", "\t", false, 2},
+		{"first bad row only", "approve", "test", "   ", true, 1},
+		{"changes spaces", "changes", "probe", "  ", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			entry := func(ref string) review.Requirement {
+				return review.Requirement{Requirement: "Totals are rounded", Evidence: "test", Ref: ref, Met: true}
+			}
+			badRow := map[string]any{"requirement": "Tax is shown", "evidence": tc.evidence, "ref": tc.blank, "met": true}
+			if tc.verdict == "changes" {
+				badRow["met"] = false
+			}
+			reqs := []any{badRow}
+			if tc.row == 2 {
+				reqs = append([]any{entry("t")}, reqs...)
+			}
+			if tc.laterBad {
+				reqs = append(reqs, map[string]any{"requirement": "Later requirement", "evidence": "test", "ref": "t", "met": "yes"})
+			}
+			args := map[string]any{"verdict": tc.verdict, "findings": []any{}, "requirements": reqs}
+			if tc.verdict == "changes" {
+				args["cannot_repair"] = "scoped repair cannot proceed"
+				args["findings"] = []any{map[string]any{"path": "app.txt", "line": 1, "severity": "blocking", "message": "Tax is shown is not met"}}
+			}
+			encode := func() executor.RoundResult {
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return structured(string(raw))
+			}
+			bad := encode()
+			want := []review.Requirement{entry("  t  ")}
+			if tc.row == 2 {
+				want[0].Requirement = "Tax is shown"
+				want = append([]review.Requirement{entry("t")}, want...)
+			}
+			if tc.verdict == "changes" {
+				want = []review.Requirement{{Requirement: "Tax is shown", Evidence: "probe", Ref: "sh probe.sh", Met: false}}
+			}
+			args["requirements"] = want
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{bad, encode()}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			if tc.verdict == "changes" {
+				wantError(t, "corrected changes", err, "candidate", "review_blocked")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if len(x.inputs) != 2 {
+				t.Fatalf("rounds: got %d, want 2", len(x.inputs))
+			}
+			if res.Invalid != nil {
+				t.Fatalf("unexpected invalid: %+v", res.Invalid)
+			}
+			eq(t, "corrected verdict", res.Record.Verdict, tc.verdict)
+			raw, err := os.ReadFile(filepath.Join(in.Run.Dir, review.File(1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var retained struct {
+				Requirements []review.Requirement `json:"requirements"`
+			}
+			if err := json.Unmarshal(raw, &retained); err != nil {
+				t.Fatal(err)
+			}
+			deepEq(t, "only corrected requirements retained", retained.Requirements, want)
+			problem := fmt.Sprintf("requirements row %d: a ref is required unless evidence is none", tc.row)
+			shown := shownRejections(h)
+			if len(shown) != 1 || !strings.HasPrefix(shown[0], "kogen: review 1: verdict not accepted: "+problem) {
+				t.Fatalf("refusal progress: %v", shown)
+			}
+			feedback := x.inputs[1].Feedback
+			if !strings.HasPrefix(feedback, "Not a valid verdict: "+problem+"; requirements must be a JSON array") || !strings.Contains(feedback, ". A valid example: ") {
+				t.Fatalf("correction feedback: %s", feedback)
+			}
+			if tc.row == 2 {
+				for _, text := range []string{shown[0], feedback} {
+					if strings.Contains(text, "requirements row 1") || strings.Contains(text, "Totals are rounded") {
+						t.Fatalf("valid first row blamed: %s", text)
+					}
+				}
+			}
+			if tc.laterBad {
+				for _, text := range []string{shown[0], feedback} {
+					for _, forbidden := range []string{"requirements row 2", "met must be a boolean", "Later requirement"} {
+						if strings.Contains(text, forbidden) {
+							t.Fatalf("later bad row disclosed: %s", text)
+						}
+					}
+				}
+			}
+			spent := eventsNamed(t, h, "review_allowance")
+			if len(spent) != 1 {
+				t.Fatalf("allowance events: %v", spent)
+			}
+			eq(t, "rejection reason", spent[0]["why"], any("rejected_verdict"))
+			eq(t, "rejection count", spent[0]["rejected_verdicts"], any(1))
+		})
+	}
+}

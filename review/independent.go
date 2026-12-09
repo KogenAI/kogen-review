@@ -1722,7 +1722,7 @@ func (r *run) requirements(args map[string]any, verdict string, findings []map[s
 			why = "evidence must be test, acceptance, probe or none"
 		case !refOK:
 			why = "ref must be a string, and a ref is required unless evidence is none"
-		case ref == "" && evidence != "none":
+		case strings.TrimSpace(ref) == "" && evidence != "none":
 			why = "a ref is required unless evidence is none"
 		case !metOK:
 			why = "met must be a boolean"
