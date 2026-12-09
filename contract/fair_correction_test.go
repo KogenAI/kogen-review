@@ -233,7 +233,7 @@ func TestExternalCorrectionShowsTheSubmittedVerdictsExample(t *testing.T) {
 		{"changes", `{"verdict":"changes","findings":[{"path":"../outside.txt","line":1,"severity":"blocking","message":"m"}]}`,
 			"Not a valid verdict: ../outside.txt is not a file of the repository. A valid example: " + changesJSON + closing},
 		{"approve", `{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"m"}]}`,
-			"Not a valid verdict: an approve verdict cannot have blocking findings. A valid example: " + approveJSON + closing},
+			"Not a valid verdict: an approve verdict cannot have blocking findings: app.txt:1. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding. A valid example: " + approveJSON + closing},
 		{"no verdict", `{"findings":[]}`,
 			"Not a valid verdict: " + missing + ". A valid example: " + approveJSON + closing},
 	} {

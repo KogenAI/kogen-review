@@ -1424,7 +1424,7 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 	}
 	var problems []string
 	var findings []map[string]any
-	blocking := 0
+	var blocking []string
 	const findingGeneric = "each finding needs path (string), line (integer), severity (blocking or note) and message"
 	named := false
 	for i, item := range list {
@@ -1434,7 +1434,11 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		severity, _ := f["severity"].(string)
 		message, messageOK := f["message"].(string)
 		if f != nil && f["severity"] == "blocking" {
-			blocking++
+			location := fmt.Sprintf("finding %d", i+1)
+			if pathOK && lineOK {
+				location = fmt.Sprintf("%s:%d", path, line)
+			}
+			blocking = append(blocking, location)
 		}
 		if f == nil || !pathOK || !lineOK || (severity != "blocking" && severity != "note") || !messageOK {
 			if !named {
@@ -1492,10 +1496,10 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		findings = append(findings, recorded)
 	}
 	switch {
-	case verdict == "changes" && blocking == 0:
+	case verdict == "changes" && len(blocking) == 0:
 		problems = append(problems, "a changes verdict needs at least one blocking finding")
-	case verdict == "approve" && blocking > 0:
-		problems = append(problems, "an approve verdict cannot have blocking findings")
+	case verdict == "approve" && len(blocking) > 0:
+		problems = append(problems, "an approve verdict cannot have blocking findings: "+strings.Join(blocking, ", ")+". Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding")
 	}
 	findings = collapseFindings(findings)
 	requirements, reqProblems, err := r.requirements(args, verdict, findings, input)

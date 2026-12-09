@@ -402,6 +402,44 @@ func TestExternalRepairFeedbackListsRequirements(t *testing.T) {
 	}
 }
 
+// TestExternalApproveWithBlockingFindingsNamesThem exercises the correction route:
+// one refusal names only blocking findings and the corrected notes are accepted.
+func TestExternalApproveWithBlockingFindingsNamesThem(t *testing.T) {
+	t.Parallel()
+	in, h := newReview(t)
+	const bad = `{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"first"},{"path":"deleted.txt","line":1,"severity":"note","message":"note"},{"path":"./app.txt","line":1,"severity":"blocking","message":"second"}]}`
+	good := strings.ReplaceAll(bad, `"blocking"`, `"note"`)
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(bad), structured(good)}}
+	res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "corrected verdict", res.Record.Verdict, "approve")
+	deepEq(t, "corrected findings", res.Record.Findings, []map[string]any{
+		{"path": "app.txt", "line": json.Number("1"), "severity": "note", "message": "first"},
+		{"path": "deleted.txt", "line": json.Number("1"), "severity": "note", "message": "note"},
+		{"path": "app.txt", "line": json.Number("1"), "severity": "note", "message": "second"},
+	})
+	eq(t, "rounds", len(x.inputs), 2)
+	const problem = "an approve verdict cannot have blocking findings: app.txt:1, ./app.txt:1. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding"
+	eq(t, "correction feedback", x.inputs[1].Feedback, "Not a valid verdict: "+problem+approveExample)
+	spent := eventsNamed(t, h, "review_allowance")
+	eq(t, "allowance events", len(spent), 1)
+	eq(t, "allowance reason", spent[0]["why"], any("rejected_verdict"))
+	eq(t, "rejected verdict count", spent[0]["rejected_verdicts"], any(1))
+	deepEq(t, "one problem", spent[0]["problems"], any([]string{problem}))
+	var shown []string
+	for _, line := range h.progress {
+		if strings.Contains(line, "verdict not accepted") {
+			shown = append(shown, line)
+		}
+	}
+	eq(t, "refusal progress count", len(shown), 1)
+	if !strings.HasPrefix(shown[0], "kogen: review 1: verdict not accepted: an approve verdict cannot have blocking findings: app.txt:1, ./app.txt:1.") {
+		t.Fatalf("refusal progress: %q", shown[0])
+	}
+}
+
 // TestExternalRejectedVerdictRecordsItsProblems pins that a rejected structured verdict records
 // the problems sent back in its review_allowance event, shows the first in the progress once,
 // and leaves the later approval unchanged.
@@ -988,7 +1026,7 @@ func TestExternalRefusesAFindingPastTheEndOfItsFile(t *testing.T) {
 			problems := []string{problem}
 			prefix := "kogen: review 1: verdict not accepted: "
 			if tc.verdict == "approve" && tc.severity == "blocking" {
-				problems = append(problems, "an approve verdict cannot have blocking findings")
+				problems = append(problems, fmt.Sprintf("an approve verdict cannot have blocking findings: app.txt:%d. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding", tc.line))
 				prefix = "kogen: review 1: verdict not accepted (first of 2 problems): "
 			}
 			deepEq(t, "progress", shownRejections(h), []string{prefix + problem})
