@@ -19,8 +19,10 @@ import (
 // It is a fixed cap, not a setting.
 const rejectedVerdictCap = 3
 
-// Caps on a rejected verdict's recorded problems: lines, runes per line, and runes of the
-// problem shown in the progress line.
+const changesWithoutBlockingPrefix = "a changes verdict needs at least one blocking finding"
+
+// Ordinary caps on recorded and displayed problems. The changes-without-blocking
+// diagnostic keeps every note location and its correction route intact.
 const (
 	recordedProblemLines = 10
 	recordedProblemRunes = 300
@@ -38,16 +40,19 @@ func cutRunes(s string, n int) string {
 	return s
 }
 
-// cappedProblems returns the first recordedProblemLines problems, each cut at
-// recordedProblemRunes runes with no marker: the list the review_allowance event records and
+// cappedProblems returns the first recordedProblemLines problems and any later
+// changes-without-blocking diagnostic, each cut at
+// recordedProblemRunes runes with no marker (except the full changes-without-blocking
+// diagnostic): the list the review_allowance event records and
 // the external correction tells.
 func cappedProblems(problems []string) []string {
 	kept := make([]string, 0, min(len(problems), recordedProblemLines))
 	for i, p := range problems {
-		if i == recordedProblemLines {
-			break
+		if strings.HasPrefix(p, changesWithoutBlockingPrefix) {
+			kept = append(kept, p)
+		} else if i < recordedProblemLines {
+			kept = append(kept, cutRunes(p, recordedProblemRunes))
 		}
-		kept = append(kept, cutRunes(p, recordedProblemRunes))
 	}
 	return kept
 }
@@ -95,7 +100,7 @@ const quotedRequirementPrefix = `requirement "`
 // is the cut marker alone and the result may pass n runes. Any other long problem is cut at n
 // runes by cutAtWord.
 func cutProblem(s string, n int) string {
-	if len([]rune(s)) <= n {
+	if strings.HasPrefix(s, changesWithoutBlockingPrefix) || len([]rune(s)) <= n {
 		return s
 	}
 	if rest, ok := strings.CutPrefix(s, quotedRequirementPrefix); ok {

@@ -1041,3 +1041,74 @@ func TestExternalRefusesAFindingPastTheEndOfItsFile(t *testing.T) {
 		})
 	}
 }
+
+// The full note list and way out survive both correction feedback and progress,
+// including when the diagnostic exceeds the ordinary problem display caps.
+func TestExternalChangesWithoutBlockingNamesTheWayOut(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 2, 40} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			in, h := newReview(t)
+			notes := []map[string]any{}
+			locations := []string{}
+			for i := 0; i < count; i++ {
+				notes = append(notes, map[string]any{"path": "./app.txt", "line": 1, "severity": "note", "message": fmt.Sprintf("note %d", i)})
+				locations = append(locations, "./app.txt:1")
+			}
+			raw, err := json.Marshal(map[string]any{"verdict": "changes", "findings": notes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			corrected := `{"verdict":"changes","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"defect"}]}`
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(corrected)}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			wantError(t, "corrected changes", err, "candidate", "review_blocked")
+			eq(t, "rounds", len(x.inputs), 2)
+			eq(t, "verdict", res.Record.Verdict, "changes")
+			eq(t, "findings", len(res.Record.Findings), 1)
+			eq(t, "blocking", res.Record.Findings[0]["severity"], any("blocking"))
+			problem := "a changes verdict needs at least one blocking finding"
+			if count == 0 {
+				problem += ". Add a finding with severity blocking, or submit an approve verdict"
+			} else {
+				problem += ". Note findings: " + strings.Join(locations, ", ") + ". Raise one of them to severity blocking, or submit an approve verdict"
+			}
+			if !strings.HasPrefix(x.inputs[1].Feedback, "Not a valid verdict: "+problem+". A valid example: ") {
+				t.Fatalf("feedback: %s", x.inputs[1].Feedback)
+			}
+			deepEq(t, "progress", shownRejections(h), []string{"kogen: review 1: verdict not accepted: " + problem})
+			spent := eventsNamed(t, h, "review_allowance")
+			if len(spent) != 1 {
+				t.Fatalf("allowances: %v", spent)
+			}
+			eq(t, "reason", spent[0]["why"], any("rejected_verdict"))
+			eq(t, "count", spent[0]["rejected_verdicts"], any(1))
+			deepEq(t, "problems", spent[0]["problems"], any([]string{problem}))
+		})
+	}
+}
+
+// Even when many finding problems precede it, correction feedback retains the way out.
+func TestExternalChangesWayOutAfterManyFindingProblems(t *testing.T) {
+	in, h := newReview(t)
+	notes := make([]map[string]any, 11)
+	for i := range notes {
+		notes[i] = map[string]any{"path": "", "line": 1, "severity": "note", "message": "note"}
+	}
+	raw, err := json.Marshal(map[string]any{"verdict": "changes", "findings": notes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(`{"verdict":"approve","findings":[]}`)}}
+	_, err = review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(x.inputs) != 2 || !strings.Contains(x.inputs[1].Feedback, "finding 11. Raise one of them to severity blocking, or submit an approve verdict") {
+		t.Fatalf("feedback: %+v", x.inputs)
+	}
+	spent := eventsNamed(t, h, "review_allowance")
+	if len(spent) != 1 || !strings.Contains(fmt.Sprint(spent[0]["problems"]), "finding 11. Raise one of them to severity blocking, or submit an approve verdict") {
+		t.Fatalf("allowances: %v", spent)
+	}
+}

@@ -139,7 +139,7 @@ func TestWorkingTargetDeliveryDoesNotExcuseOtherVerdictProblems(t *testing.T) {
 	}
 	eq(t, "reason", res.Invalid.Reason, "rejected_verdict_exhausted")
 	deepEq(t, "both validation problems", res.Invalid.Problems, []string{
-		"a changes verdict needs at least one blocking finding",
+		"a changes verdict needs at least one blocking finding. Add a finding with severity blocking, or submit an approve verdict",
 		"1 pinned part(s) unread; read them before a verdict; incomplete delivery is not a candidate defect; use read_file on b",
 	})
 }

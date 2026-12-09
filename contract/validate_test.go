@@ -62,7 +62,11 @@ func TestValidateAcceptsTheVerdictShapes(t *testing.T) {
 		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong"}]}`, false, needInFinding},
 		{`{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"wrong: APP.TXT is protected"}]}`, true, ""},
 		{`{"verdict":"approve","cannot_repair":"app.txt is protected","findings":[]}`, false, "cannot_repair belongs only on a changes verdict"},
-		{`{"verdict":"changes","findings":[]}`, false, "a changes verdict needs at least one blocking finding"},
+		{`{"verdict":"changes","findings":[{"path":"./app.txt","line":1,"severity":"note","message":"m"},{"path":"deleted.txt","line":1,"severity":"note","message":"m"},{"path":"./app.txt","line":1,"severity":"note","message":"m"}]}`, false, "a changes verdict needs at least one blocking finding. Note findings: ./app.txt:1, deleted.txt:1, ./app.txt:1. Raise one of them to severity blocking, or submit an approve verdict"},
+		{`{"verdict":"changes","findings":[{"path":123,"line":1,"severity":"note","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "finding 1: path must be a string; each finding needs path (string), line (integer), severity (blocking or note) and message; a changes verdict needs at least one blocking finding. Note findings: finding 1. Raise one of them to severity blocking, or submit an approve verdict"},
+		{`{"verdict":"changes","findings":[{"path":"app.txt","line":1.5,"severity":"note","message":"m"}]}`, false, "finding 1: line must be an integer; each finding needs path (string), line (integer), severity (blocking or note) and message; a changes verdict needs at least one blocking finding. Note findings: finding 1. Raise one of them to severity blocking, or submit an approve verdict"},
+		{`{"verdict":"changes","findings":[{"path":"  ","line":1,"severity":"note","message":"m"}]}`, false, "finding 1: path is empty; a changes verdict needs at least one blocking finding. Note findings: finding 1. Raise one of them to severity blocking, or submit an approve verdict"},
+		{`{"verdict":"changes","findings":[]}`, false, "a changes verdict needs at least one blocking finding. Add a finding with severity blocking, or submit an approve verdict"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "an approve verdict cannot have blocking findings: app.txt:1. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1.5,"severity":"note","message":"PRIVATE_REVIEW_MARKER"}]}`, false, "finding 1: line must be an integer; each finding needs path (string), line (integer), severity (blocking or note) and message"},
 		{`{"verdict":"approve","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"first"},{"path":"deleted.txt","line":1,"severity":"note","message":"note"},{"path":"./app.txt","line":1,"severity":"blocking","message":"second"},{"path":"app.txt","line":1,"severity":"blocking","message":"first"}]}`, false, "an approve verdict cannot have blocking findings: app.txt:1, ./app.txt:1, app.txt:1. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding"},
@@ -171,7 +175,7 @@ func TestValidateChecksTheRequirementsOfAVerdict(t *testing.T) {
 		return `{"path":"app.txt","line":1,"severity":"blocking","message":"` + message + `; app.txt is protected"}`
 	}
 	note := `{"path":"app.txt","line":1,"severity":"note","message":"about R1"}`
-	const needBlocking = "a changes verdict needs at least one blocking finding; "
+	const needBlocking = "a changes verdict needs at least one blocking finding. Note findings: app.txt:1. Raise one of them to severity blocking, or submit an approve verdict; "
 	approve := func(req string) string { return `{"verdict":"approve","findings":[],"requirements":` + req + `}` }
 	changes := func(finding, req string) string {
 		return `{"verdict":"changes","cannot_repair":"app.txt is protected","findings":[` + finding + `],"requirements":` + req + `}`
