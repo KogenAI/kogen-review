@@ -1456,6 +1456,10 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 			}
 			continue
 		}
+		if strings.TrimSpace(path) == "" {
+			problems = append(problems, fmt.Sprintf("finding %d: path is empty", i+1))
+			continue
+		}
 		clean, ok := r.findingPath(path)
 		if !ok {
 			problems = append(problems, path+" is not a file of the repository"+r.pathHint(path))

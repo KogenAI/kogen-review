@@ -672,6 +672,67 @@ func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
 	}
 }
 
+// TestExternalRefusesAFindingWithABlankPath pins the refusal of a finding whose path is
+// empty or whitespace-only by its position, through the progress line, the correction
+// feedback and the recorded problems, with a later problem still told after it.
+func TestExternalRefusesAFindingWithABlankPath(t *testing.T) {
+	t.Parallel()
+	const shape = "finding 2: line must be an integer; each finding needs path (string), line (integer), severity (blocking or note) and message"
+	good := func(line int) map[string]any {
+		return map[string]any{"path": "app.txt", "line": line, "severity": "blocking", "message": "the defect"}
+	}
+	for _, tc := range []struct {
+		name     string
+		findings []any
+		problems []string
+	}{
+		{"empty first", []any{map[string]any{"path": "", "line": 1, "severity": "blocking", "message": "the defect"}}, []string{"finding 1: path is empty"}},
+		{"spaces and tabs second", []any{good(1), map[string]any{"path": "  \t ", "line": 1, "severity": "note", "message": "a note"}}, []string{"finding 2: path is empty"}},
+		{"blank then bad line", []any{map[string]any{"path": "", "line": 1, "severity": "blocking", "message": "the defect"}, map[string]any{"path": "app.txt", "line": "x", "severity": "blocking", "message": "another"}}, []string{"finding 1: path is empty", shape}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			raw, err := json.Marshal(map[string]any{"verdict": "changes", "cannot_repair": "scoped repair cannot proceed", "findings": tc.findings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			corrected, err := json.Marshal(map[string]any{"verdict": "changes", "cannot_repair": "scoped repair cannot proceed", "findings": []any{good(1)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(string(corrected))}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			wantError(t, "corrected blocking verdict", err, "candidate", "review_blocked")
+			if res.Invalid != nil {
+				t.Fatalf("unexpected invalid: %+v", res.Invalid)
+			}
+			eq(t, "rounds", len(x.inputs), 2)
+			prefix := "kogen: review 1: verdict not accepted: "
+			if len(tc.problems) > 1 {
+				prefix = fmt.Sprintf("kogen: review 1: verdict not accepted (first of %d problems): ", len(tc.problems))
+			}
+			deepEq(t, "refusal progress", shownRejections(h), []string{prefix + tc.problems[0]})
+			feedback := x.inputs[1].Feedback
+			if !strings.HasPrefix(feedback, "Not a valid verdict: "+strings.Join(tc.problems, "; ")) {
+				t.Fatalf("correction feedback: %q", feedback)
+			}
+			events := eventsNamed(t, h, "review_allowance")
+			if len(events) != 1 {
+				t.Fatalf("allowance events: %v", events)
+			}
+			eq(t, "rejection count", events[0]["rejected_verdicts"], any(1))
+			deepEq(t, "refused problems", events[0]["problems"], any(tc.problems))
+			if strings.Contains(feedback, "is not a file of the repository") {
+				t.Fatalf("generic path problem told: %q", feedback)
+			}
+			if tc.name == "spaces and tabs second" && strings.Contains(feedback, "finding 1") {
+				t.Fatalf("valid finding named: %q", feedback)
+			}
+		})
+	}
+}
+
 // TestExternalRefusesARequirementWithABlankText pins the correction route and
 // preservation of the corrected requirement without retaining refused rows.
 func TestExternalRefusesARequirementWithABlankText(t *testing.T) {
