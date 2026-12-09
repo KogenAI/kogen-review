@@ -1432,7 +1432,7 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		path, pathOK := f["path"].(string)
 		line, lineOK := reviewInteger(f["line"])
 		severity, _ := f["severity"].(string)
-		_, messageOK := f["message"].(string)
+		message, messageOK := f["message"].(string)
 		if f != nil && f["severity"] == "blocking" {
 			blocking++
 		}
@@ -1463,6 +1463,10 @@ func (r *run) validateSubmission(args map[string]any, input []any) (*Verdict, []
 		}
 		if line < 1 {
 			problems = append(problems, path+": line must be 1 or more")
+			continue
+		}
+		if strings.TrimSpace(message) == "" {
+			problems = append(problems, fmt.Sprintf("%s:%d: message is empty", path, line))
 			continue
 		}
 		if rp := r.ruleProblem(f); rp != nil {

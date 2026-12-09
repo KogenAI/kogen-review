@@ -589,3 +589,85 @@ func TestExternalReminderDoesNotConsumeRefusedVerdictCorrections(t *testing.T) {
 	deepEq(t, "allowances", whys, []any{"no_tool_turn", "rejected_verdict", "rejected_verdict", "rejected_verdict"})
 	deepEq(t, "refusal counts", counts, []any{0, 1, 2, 3})
 }
+
+// TestExternalRefusesAFindingWithABlankMessage exercises refusal, correction feedback,
+// and exact preservation of accepted messages through the external reviewer.
+func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
+	t.Parallel()
+	const shape = "finding 2: message must be a string; each finding needs path (string), line (integer), severity (blocking or note) and message"
+	for _, tc := range []struct {
+		name, verdict, severity, message string
+		mixed                            bool
+	}{
+		{"empty blocking", "changes", "blocking", "", false},
+		{"whitespace blocking", "changes", "blocking", " \t ", false},
+		{"empty note", "approve", "note", "", false},
+		{"whitespace note", "approve", "note", " \t ", false},
+		{"changes note", "changes", "note", "", false},
+		{"two problems", "changes", "blocking", " \t ", true},
+		{"padded", "changes", "blocking", "  needs a test  ", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, h := newReview(t)
+			finding := map[string]any{"path": "app.txt", "line": 3, "severity": tc.severity, "message": tc.message}
+			findings := []any{finding}
+			if tc.mixed {
+				findings = append(findings, map[string]any{"path": "app.txt", "line": 9, "severity": "blocking", "message": 5})
+			}
+			if tc.verdict == "changes" && tc.severity == "note" {
+				findings = append(findings, map[string]any{"path": "app.txt", "line": 4, "severity": "blocking", "message": "the defect"})
+			}
+			args := map[string]any{"verdict": tc.verdict, "findings": findings}
+			if tc.verdict == "changes" {
+				args["cannot_repair"] = "scoped repair cannot proceed"
+			}
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const corrected = `{"verdict":"approve","findings":[]}`
+			x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(string(raw)), structured(corrected)}}
+			res, err := review.NewExternal(x, externalDescriptor(), 6).Review(context.Background(), in, h)
+			if strings.TrimSpace(tc.message) != "" {
+				wantError(t, "padded blocking verdict", err, "candidate", "review_blocked")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if res.Invalid != nil {
+				t.Fatalf("unexpected invalid: %+v", res.Invalid)
+			}
+			if strings.TrimSpace(tc.message) != "" {
+				eq(t, "padded rounds", len(x.inputs), 1)
+				eq(t, "padded verdict", res.Record.Verdict, "changes")
+				eq(t, "padded message", res.Record.Findings[0]["message"], any(tc.message))
+				eq(t, "padded rejections", len(eventsNamed(t, h, "review_allowance")), 0)
+				eq(t, "padded progress", len(shownRejections(h)), 0)
+				return
+			}
+			if len(x.inputs) != 2 {
+				t.Fatalf("corrected rounds: got %d, want 2", len(x.inputs))
+			}
+			eq(t, "corrected verdict", res.Record.Verdict, "approve")
+			eq(t, "corrected findings", len(res.Record.Findings), 0)
+			problems := []string{"app.txt:3: message is empty"}
+			prefix := "kogen: review 1: verdict not accepted: "
+			if tc.mixed {
+				problems = append(problems, shape)
+				prefix = "kogen: review 1: verdict not accepted (first of 2 problems): "
+			}
+			deepEq(t, "refusal progress", shownRejections(h), []string{prefix + problems[0]})
+			example := approveExample
+			if tc.verdict == "changes" {
+				example = `. A valid example: {"verdict":"changes","cannot_repair":"why scoped repair cannot proceed","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"the concrete defect"}]}. Submit a corrected structured verdict.`
+			}
+			eq(t, "correction feedback", x.inputs[1].Feedback, "Not a valid verdict: "+strings.Join(problems, "; ")+example)
+			events := eventsNamed(t, h, "review_allowance")
+			if len(events) != 1 {
+				t.Fatalf("allowance events: %v", events)
+			}
+			eq(t, "rejection count", events[0]["rejected_verdicts"], any(1))
+			deepEq(t, "refused problems", events[0]["problems"], any(problems))
+		})
+	}
+}
