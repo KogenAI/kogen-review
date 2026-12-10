@@ -123,29 +123,29 @@ func regenerate(ctx context.Context, in Input, tree string, files []*generatedCa
 	approved[strings.TrimSpace(in.Evidence.Commands.Acceptance)] = true
 	var commands []string
 	for _, f := range files {
+		if !approved[strings.TrimSpace(f.Command)] {
+			f.Outcome = generatedKept
+			continue
+		}
 		if !slices.Contains(commands, f.Command) {
 			commands = append(commands, f.Command)
 		}
 	}
+	if len(commands) == 0 {
+		return nil
+	}
+	// Every private workspace starts from the same unchanged reviewed-tree archive.
+	archive, err := in.Candidate.Repo.OK("archive", "--format=tar", tree)
+	if err != nil {
+		return err
+	}
 	for _, command := range commands {
-		if !approved[strings.TrimSpace(command)] {
-			for _, f := range files {
-				if f.Command == command {
-					f.Outcome = generatedKept
-				}
-			}
-			continue
-		}
 		dir, err := os.MkdirTemp("", "kogen-regenerate-")
 		if err != nil {
 			return err
 		}
 		err = func() error {
 			defer os.RemoveAll(dir)
-			archive, err := in.Candidate.Repo.OK("archive", "--format=tar", tree)
-			if err != nil {
-				return err
-			}
 			if err := extractTree(dir, archive); err != nil {
 				return err
 			}
