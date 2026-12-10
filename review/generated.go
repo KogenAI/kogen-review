@@ -149,6 +149,15 @@ func regenerate(ctx context.Context, in Input, tree string, files []*generatedCa
 			if err := extractTree(dir, archive); err != nil {
 				return err
 			}
+			// Inherited candidate bytes are not evidence of generation. Remove all targets
+			// of this command before running it, leaving the reviewed tree untouched.
+			for _, f := range files {
+				if f.Command == command {
+					if err := os.Remove(filepath.Join(dir, filepath.FromSlash(f.Path))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return err
+					}
+				}
+			}
 			ran := runRegenerate(ctx, dir, command)
 			for _, f := range files {
 				if f.Command != command {

@@ -1,0 +1,93 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/core"
+)
+
+var actualOutputCase = flag.String("actual-output-case", "", "none, same or different")
+
+// This fixture observes the actual Git/archive/process/material pipeline. It makes no
+// expected-outcome assertions; the protected JavaScript observer judges its JSON.
+func TestAcceptanceActualGeneratedOutput(t *testing.T) {
+	r := newEdgeRepo(t)
+	start := r.commit("start", nil)
+	content := generatedRows(900)
+	script := "exit 0\n"
+	regeneratedContent := ""
+	switch *actualOutputCase {
+	case "none":
+	case "same":
+		script = strings.ReplaceAll(fmt.Sprintf(generatorScript, 900), "n=$1\n", "")
+		regeneratedContent = content
+	case "different":
+		script = strings.ReplaceAll(fmt.Sprintf(generatorScript, 800), "n=$1\n", "")
+		regeneratedContent = generatedRows(800)
+	default:
+		t.Fatalf("unknown actual-output-case %q", *actualOutputCase)
+	}
+	r.write("gen/table.sh", script)
+	r.write("data/table.csv", content)
+	r.write("big.txt", exactly(reviewCeiling+20000, "b"))
+	r.commit("candidate", nil)
+	candidate, tree, material := r.material(start)
+	in := Input{Candidate: candidate, Evidence: Evidence{Commands: Commands{Checks: []project.Check{{Name: "regenerate", Run: "sh gen/table.sh"}}}}}
+	files, err := generatedCandidates(in, tree, material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path != "data/table.csv" {
+		t.Fatalf("fixture expected exactly its generated data file, got %+v", files)
+	}
+	if err := regenerate(context.Background(), in, tree, files); err != nil {
+		t.Fatal(err)
+	}
+	observed := map[string]any{
+		"content":             content,
+		"candidate_digest":    core.HashHex([]byte(content)),
+		"regenerated_content": regeneratedContent,
+		"source":              material.summarised(files).PartsSource,
+		"evidence":            generatedEvidence(files),
+		"findings":            generatedFindings(files),
+		"regenerated_digest":  files[0].regenerated,
+	}
+	// Matching output also traverses the actual external-review entry point, including
+	// the persisted source and material and all delivered review parts.
+	if *actualOutputCase == "same" {
+		x, _, dir, result, err := wideReview(t, r, start)
+		if err != nil {
+			t.Fatalf("external review: %v", err)
+		}
+		source, err := os.ReadFile(filepath.Join(dir, "executor-review", "review-1-source.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "executor-review", "review-1-material.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Material
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		var delivered strings.Builder
+		for _, brief := range x.briefs {
+			delivered.WriteString(brief.Dynamic)
+		}
+		observed["external"] = map[string]any{"verdict": result.Record.Verdict, "source": string(source), "delivered": delivered.String(), "evidence": saved.Generated, "sessions": len(x.briefs)}
+	}
+	payload, err := json.Marshal(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("ACTUAL_GENERATED_OUTPUT=%s\n", payload)
+}
