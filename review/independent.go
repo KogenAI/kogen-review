@@ -317,6 +317,10 @@ func (Independent) Review(ctx context.Context, in Input, env Env) (res Result, e
 			return Result{}, err
 		}
 	}
+	knowledge, knowledgeErr := os.ReadFile(filepath.Join(in.Candidate.Root, reviewKnowledgePath))
+	if knowledgeErr != nil && !errors.Is(knowledgeErr, os.ErrNotExist) {
+		return Result{}, knowledgeErr
+	}
 	nativeTools := in.Tools.Native(ToolNames)
 	tools := reviewTools(nativeTools)
 	m, err := MaterialOf(in)
@@ -332,6 +336,9 @@ func (Independent) Review(ctx context.Context, in Input, env Env) (res Result, e
 	}
 	if snap != nil {
 		input = append(slices.Clone(input), rulesMessage(snap))
+	}
+	if knowledgeErr == nil {
+		input = append(slices.Clone(input), map[string]any{"role": "user", "content": reviewKnowledgeHeader + "\n\n" + string(knowledge)})
 	}
 	base := pass
 	r.pass, r.base, r.tools, r.nativeTools = pass, &base, tools, nativeTools

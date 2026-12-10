@@ -23,6 +23,10 @@ cd kogen-review
 
 `Independent.Review` first calls `rules.Load` of kogen-coordinator's package `rules` (the producer owns the HTTP read, the token from the environment variable `.kogen/studio-rules.yaml` names, the cache and the scope) before the material and any model request. A project without that file reviews as before. With a snapshot the conversation gets one more user message (`Studio rules for this review ...`, then `origin`, `content_hash`, `retrieved_at`, `fallback` and one `- <id>@<revision> topic=... scope=... owner=...: <text>` line per rule), the session of every checkpoint keeps it under `studio_rules`, and `Resume` does not ask Studio again. A `*rules.Error` (`rules/refused`, `rules/hold`, `rules/unavailable`) stops the review before any request and is returned unchanged. A `submit_review` finding may carry `rule` (`<id>@<revision>`); one that is not an applied rule makes the verdict invalid (`finding rule <value> is not an applied Studio rule`). The instructions and `prompts/reviewer.md` do not change.
 
+## Review knowledge
+
+At the start of a native review, `Independent.Review` reads the target repository's `.kogen/local/knowledge/review.md` once. When present, its exact full text follows `Knowledge for the Review phase` and a blank line in a separate user message alongside the Intent and any Studio rule snapshot. Checkpoint conversations retain that message. An absent file adds no message; other read errors stop the review. No other knowledge file is read, nothing is written or tracked, and the external reviewer and reviewer instructions are unchanged.
+
 ## cmd/kogen-review
 
 A developer entry point, not part of Kogen's CLI: it runs the native reviewer (`review.Independent`) once on a saved candidate in a Git checkout, against the approved Intent of that checkout, without Kogen, a Build or an adoption. It verifies no repairs: a reviewer that changes the candidate ends with `review/repair_unverified` and its edits stay in the checkout.
