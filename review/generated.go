@@ -20,9 +20,10 @@ import (
 	"github.com/KogenAI/kogen-executor/core"
 )
 
-// A large generated data file is checked against the command that regenerates it before anything
-// of a review in parts is sent. Identical output sends a digest instead of the text; different
-// output is a blocking finding. A command that cannot regenerate it leaves the text as it is.
+// A large generated data file is checked against an approved command that regenerates it before
+// anything of a review in parts is sent. Identical output sends a digest instead of the text;
+// different output is a blocking finding. An unapproved command, or one that cannot regenerate
+// the file, leaves the text as it is.
 
 // GeneratedFile is the evidence of one large generated file of a review in parts: its path, the
 // command that regenerates it, the SHA-256 of its content in the reviewed tree and whether its
@@ -107,10 +108,19 @@ func generatedCandidates(in Input, tree string, m MaterialSet) ([]*generatedCand
 	return out, nil
 }
 
-// regenerate runs every distinct regenerating command once, each in its own scratch copy of the
-// reviewed tree, and sets each file's outcome: summarised (identical output), mismatch (different
-// output, or the file not written) or kept (the command failed, timed out or did not start).
+// regenerate runs every distinct approved regenerating command once, each in its own scratch
+// copy of the reviewed tree, and sets each file's outcome: summarised (identical output), mismatch
+// (different output, or the file not written) or kept (unapproved, failed, timed out or not started).
+// Only the caller's configured commands approve execution, never the candidate tree.
 func regenerate(ctx context.Context, in Input, tree string, files []*generatedCandidate) error {
+	approved := make(map[string]bool)
+	for _, command := range in.Evidence.Commands.Fix {
+		approved[strings.TrimSpace(command)] = true
+	}
+	for _, check := range in.Evidence.Commands.Checks {
+		approved[strings.TrimSpace(check.Run)] = true
+	}
+	approved[strings.TrimSpace(in.Evidence.Commands.Acceptance)] = true
 	var commands []string
 	for _, f := range files {
 		if !slices.Contains(commands, f.Command) {
@@ -118,6 +128,14 @@ func regenerate(ctx context.Context, in Input, tree string, files []*generatedCa
 		}
 	}
 	for _, command := range commands {
+		if !approved[strings.TrimSpace(command)] {
+			for _, f := range files {
+				if f.Command == command {
+					f.Outcome = generatedKept
+				}
+			}
+			continue
+		}
 		dir, err := os.MkdirTemp("", "kogen-regenerate-")
 		if err != nil {
 			return err

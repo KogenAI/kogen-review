@@ -252,7 +252,8 @@ func wideReview(t *testing.T, r *edgeRepo, start string) (*wideExec, *wideEnv, s
 	return wideReviewWith(t, r, start, &wideExec{})
 }
 
-// wideReviewWith is wideReview with the executor x.
+// wideReviewWith is wideReview with the executor x. Its fixture commands are approved by the
+// caller, independently of the files in the candidate.
 func wideReviewWith(t *testing.T, r *edgeRepo, start string, x *wideExec) (*wideExec, *wideEnv, string, Result, error) {
 	t.Helper()
 	tree := r.git("rev-parse", "HEAD^{tree}")
@@ -263,7 +264,12 @@ func wideReviewWith(t *testing.T, r *edgeRepo, start string, x *wideExec) (*wide
 	in := Input{
 		Candidate: Candidate{Root: r.root, Repo: repo, Start: start, Tree: tree},
 		Intent:    Intent{Slug: "test", Text: "intent", Role: project.Role{Provider: "openai-compatible", Model: "scripted", Effort: "medium"}},
-		Evidence:  Evidence{Pass: verify.Pass{N: 1, Clean: true, Green: true, Tree: tree, Model: verify.ModelNone}},
+		Evidence: Evidence{
+			Pass: verify.Pass{N: 1, Clean: true, Green: true, Tree: tree, Model: verify.ModelNone},
+			Commands: Commands{Fix: []string{
+				"sh gen/table.sh", "exit 3", "review-fixture-emitter", "rm data/other.csv", "exec sleep 30", "./gen/table.sh",
+			}},
+		},
 		Tools: Tools{
 			Native: func(enabled []string) *tools.Tools { return &tools.Tools{Root: r.root, Session: s, Enabled: enabled} },
 			Record: func(tools.Call, tools.Output) map[string]any { return nil },
