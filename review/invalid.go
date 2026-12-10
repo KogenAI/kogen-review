@@ -116,22 +116,24 @@ func cutProblem(s string, n int) string {
 	return cutAtWord(s, n)
 }
 
-// rejectedLine shows a rejected verdict's first problem in the progress. With more than one
-// problem the line names their total (the full list, not the recorded one).
+// rejectedLine shows every problem of a rejected verdict in the progress. With more than
+// one problem a header names their full total (not the recorded cap).
 func (r *run) rejectedLine(problems []string) {
 	if len(problems) == 0 {
 		return
 	}
-	first := cutProblem(problems[0], progressProblemRunes)
 	if len(problems) == 1 {
-		r.env.Progress(fmt.Sprintf("kogen: review %d: verdict not accepted: %s", r.in.Number, first))
+		r.env.Progress(fmt.Sprintf("kogen: review %d: verdict not accepted: %s", r.in.Number, cutProblem(problems[0], progressProblemRunes)))
 		return
 	}
-	r.env.Progress(fmt.Sprintf("kogen: review %d: verdict not accepted (first of %d problems): %s", r.in.Number, len(problems), first))
+	r.env.Progress(fmt.Sprintf("kogen: review %d: verdict not accepted (%d problems)", r.in.Number, len(problems)))
+	for _, problem := range problems {
+		r.env.Progress(cutProblem(problem, progressProblemRunes))
+	}
 }
 
 // allowance records a consumption of the review's allowances in the run log. A rejected
-// verdict also records its problems (the lines the reviewer is told, cut) and shows the first
+// verdict also records its problems (the lines the reviewer is told, cut) and shows every
 // one in the progress before the reviewer is asked again.
 func (r *run) allowance(why string, problems []string) {
 	event := map[string]any{

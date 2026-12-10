@@ -441,7 +441,7 @@ func TestExternalApproveWithBlockingFindingsNamesThem(t *testing.T) {
 }
 
 // TestExternalRejectedVerdictRecordsItsProblems pins that a rejected structured verdict records
-// the problems sent back in its review_allowance event, shows the first in the progress once,
+// the problems sent back in its review_allowance event, shows its problem in the progress once,
 // and leaves the later approval unchanged.
 func TestExternalRejectedVerdictRecordsItsProblems(t *testing.T) {
 	t.Parallel()
@@ -480,33 +480,47 @@ func rejectedRequirements(n int) string {
 
 func shownRejections(h *fakeEnv) []string {
 	var shown []string
+	remaining := 0
 	for _, line := range h.progress {
 		if strings.HasPrefix(line, "kogen: review 1: verdict not accepted") {
 			shown = append(shown, line)
+			remaining = 0
+			fmt.Sscanf(line, "kogen: review 1: verdict not accepted (%d problems)", &remaining)
+		} else if remaining > 0 {
+			shown = append(shown, line)
+			remaining--
 		}
 	}
 	return shown
 }
 
 // TestExternalRejectedVerdictLineNamesTheProblemTotal pins that several problems name their
-// full total in the progress line, never the capped one, and that an exhausted rejection
-// writes its line too.
+// full total in the progress header, never the capped one, show every problem in order, and
+// that an exhausted rejection writes its header and problems too.
 func TestExternalRejectedVerdictLineNamesTheProblemTotal(t *testing.T) {
 	t.Parallel()
-	const first = `requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
 	in, h := newReview(t)
 	x := &fakeExecutor{t: t, results: []executor.RoundResult{structured(rejectedRequirements(12)), structured(`{"verdict":"approve","findings":[]}`)}}
 	if _, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h); err != nil {
 		t.Fatal(err)
 	}
-	deepEq(t, "twelve-problems progress", shownRejections(h), []string{"kogen: review 1: verdict not accepted (first of 12 problems): " + first})
+	want := []string{"kogen: review 1: verdict not accepted (12 problems)"}
+	for i := 1; i <= 12; i++ {
+		want = append(want, fmt.Sprintf(`requirement "R%d" is not met: repair it, or submit changes with a blocking finding that quotes it`, i))
+	}
+	deepEq(t, "twelve-problems progress", shownRejections(h), want)
 
 	in, h = newReview(t)
 	x = &fakeExecutor{t: t, results: []executor.RoundResult{structured(rejectedRequirements(2)), structured(rejectedRequirements(2)), structured(rejectedRequirements(2)), structured(rejectedRequirements(2))}}
 	_, err := review.NewExternal(x, externalDescriptor(), 4).Review(context.Background(), in, h)
 	wantError(t, "exhausted-external", err, "candidate", "review_invalid")
-	line := "kogen: review 1: verdict not accepted (first of 2 problems): " + first
-	deepEq(t, "exhausted-external progress", shownRejections(h), []string{line, line, line, line})
+	want = nil
+	for range 4 {
+		want = append(want, "kogen: review 1: verdict not accepted (2 problems)",
+			`requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`,
+			`requirement "R2" is not met: repair it, or submit changes with a blocking finding that quotes it`)
+	}
+	deepEq(t, "exhausted-external progress", shownRejections(h), want)
 }
 
 // TestSharedTestSupportRuleOncePerRoute pins that the one-session external task carries the
@@ -689,12 +703,12 @@ func TestExternalRefusesAFindingWithABlankMessage(t *testing.T) {
 			eq(t, "corrected verdict", res.Record.Verdict, "approve")
 			eq(t, "corrected findings", len(res.Record.Findings), 0)
 			problems := []string{"app.txt:1: message is empty"}
-			prefix := "kogen: review 1: verdict not accepted: "
+			wantProgress := []string{"kogen: review 1: verdict not accepted: " + problems[0]}
 			if tc.mixed {
 				problems = append(problems, shape)
-				prefix = "kogen: review 1: verdict not accepted (first of 2 problems): "
+				wantProgress = append([]string{"kogen: review 1: verdict not accepted (2 problems)"}, problems...)
 			}
-			deepEq(t, "refusal progress", shownRejections(h), []string{prefix + problems[0]})
+			deepEq(t, "refusal progress", shownRejections(h), wantProgress)
 			example := approveExample
 			if tc.verdict == "changes" {
 				example = `. A valid example: {"verdict":"changes","cannot_repair":"why scoped repair cannot proceed","findings":[{"path":"app.txt","line":1,"severity":"blocking","message":"the concrete defect"}]}. Submit a corrected structured verdict.`
@@ -746,11 +760,11 @@ func TestExternalRefusesAFindingWithABlankPath(t *testing.T) {
 				t.Fatalf("unexpected invalid: %+v", res.Invalid)
 			}
 			eq(t, "rounds", len(x.inputs), 2)
-			prefix := "kogen: review 1: verdict not accepted: "
+			wantProgress := []string{"kogen: review 1: verdict not accepted: " + tc.problems[0]}
 			if len(tc.problems) > 1 {
-				prefix = fmt.Sprintf("kogen: review 1: verdict not accepted (first of %d problems): ", len(tc.problems))
+				wantProgress = append([]string{fmt.Sprintf("kogen: review 1: verdict not accepted (%d problems)", len(tc.problems))}, tc.problems...)
 			}
-			deepEq(t, "refusal progress", shownRejections(h), []string{prefix + tc.problems[0]})
+			deepEq(t, "refusal progress", shownRejections(h), wantProgress)
 			feedback := x.inputs[1].Feedback
 			if !strings.HasPrefix(feedback, "Not a valid verdict: "+strings.Join(tc.problems, "; ")) {
 				t.Fatalf("correction feedback: %q", feedback)
@@ -1024,12 +1038,13 @@ func TestExternalRefusesAFindingPastTheEndOfItsFile(t *testing.T) {
 			eq(t, "no refused findings recorded", len(res.Record.Findings), 0)
 			problem := fmt.Sprintf("app.txt:%d: line is past the end of the file, which has %d lines", tc.line, tc.count)
 			problems := []string{problem}
-			prefix := "kogen: review 1: verdict not accepted: "
+			wantProgress := []string{"kogen: review 1: verdict not accepted: " + problem}
 			if tc.verdict == "approve" && tc.severity == "blocking" {
 				problems = append(problems, fmt.Sprintf("an approve verdict cannot have blocking findings: app.txt:%d. Set the blocking findings to severity note, or submit a changes verdict with at least one blocking finding", tc.line))
-				prefix = "kogen: review 1: verdict not accepted (first of 2 problems): "
+				wantProgress = []string{"kogen: review 1: verdict not accepted (2 problems)", problem,
+					fmt.Sprintf("an approve verdict cannot have blocking findings: app.txt:%d. Set the blocking findings to severity note, or submit a changes verdict with at least one ...", tc.line)}
 			}
-			deepEq(t, "progress", shownRejections(h), []string{prefix + problem})
+			deepEq(t, "progress", shownRejections(h), wantProgress)
 			if !strings.HasPrefix(x.inputs[1].Feedback, "Not a valid verdict: "+strings.Join(problems, "; ")+".") {
 				t.Fatalf("feedback: %s", x.inputs[1].Feedback)
 			}

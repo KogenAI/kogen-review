@@ -804,7 +804,7 @@ func TestIndependentReviewHandsOnCollapsedBoundedFindings(t *testing.T) {
 }
 
 // TestIndependentExhaustedRejectionShowsEveryVerdict pins that a native review ended by its
-// fourth consecutive rejected verdict writes the progress line of every refused verdict.
+// fourth consecutive rejected verdict writes the header and every problem of each refusal.
 func TestIndependentExhaustedRejectionShowsEveryVerdict(t *testing.T) {
 	t.Parallel()
 	in, h := newReview(t)
@@ -814,8 +814,13 @@ func TestIndependentExhaustedRejectionShowsEveryVerdict(t *testing.T) {
 	}
 	_, err := review.Independent{}.Review(context.Background(), in, h)
 	wantError(t, "exhausted-native", err, "candidate", "review_invalid")
-	line := `kogen: review 1: verdict not accepted (first of 2 problems): requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`
-	deepEq(t, "exhausted-native progress", shownRejections(h), []string{line, line, line, line})
+	var want []string
+	for range 4 {
+		want = append(want, "kogen: review 1: verdict not accepted (2 problems)",
+			`requirement "R1" is not met: repair it, or submit changes with a blocking finding that quotes it`,
+			`requirement "R2" is not met: repair it, or submit changes with a blocking finding that quotes it`)
+	}
+	deepEq(t, "exhausted-native progress", shownRejections(h), want)
 }
 
 const repairListedHeader = "\n\nRequirements already listed in this review (your next approval must list each of them, with this text and with evidence observed on the current tree):"
