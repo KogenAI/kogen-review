@@ -38,6 +38,8 @@ Stdout is exactly one JSON line with the keys `verdict`, `findings`, `tree`, `re
 
 ## Testing
 
+Run `make check` as the one command before a change is finished.
+
 ```sh
 go build ./... && go vet ./... && go test -race -count=1 ./...
 ```
