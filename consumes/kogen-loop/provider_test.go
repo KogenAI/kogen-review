@@ -71,10 +71,10 @@ func TestRequestRoleRoutesTheRequest(t *testing.T) {
 }
 
 // The complete request is measured before it is sent: the input, the policy text and the
-// tool definitions all count against the 524288-byte ceiling (tools.InputBudgetBytes).
+// tool definitions all count against the model context, not provider.DefaultInputBudgetBytes.
 func TestRequestInputInstructionsAndToolsCountAgainstTheBudget(t *testing.T) {
-	role := provider.Role{Provider: "chatgpt", Model: "gpt-5", Effort: "medium"}
-	big := strings.Repeat("x", 600_000)
+	role := provider.Role{Provider: "chatgpt", Model: "gpt-6.1-sol", Effort: "medium"}
+	big := strings.Repeat("x", 1_100_000)
 	ok := provider.Request{Role: role, Instructions: "policy", Input: user("review"), Tools: []any{map[string]any{"type": "function", "name": "t"}}}
 	_, se := respond(t, ok)
 	eq(t, "provider.Request: a small request passes the budget", se.Reason, "login")
@@ -95,7 +95,7 @@ func TestRequestInputInstructionsAndToolsCountAgainstTheBudget(t *testing.T) {
 		eq(t, tc.item+": no response", resp == nil, true)
 		eq(t, tc.item+": the stop is the candidate's context budget, exit 1", se.Class+"/"+se.Reason, "candidate/context_budget_exceeded")
 		eq(t, tc.item+": exit 1", se.Exit, 1)
-		eq(t, tc.item+": the ceiling is named", strings.Contains(se.Detail, "exceeds 524288"), true)
+		eq(t, tc.item+": the ceiling is named", strings.Contains(se.Detail, "exceeds model context 1050000"), true)
 	}
 }
 

@@ -96,7 +96,7 @@ func newCeilingReview(t *testing.T, opening int) (review.Input, *ceilingEnv) {
 
 // filler is a model answer that alone outgrows the request ceiling, followed by calls.
 func filler(calls ...map[string]any) *provider.Response {
-	items := []map[string]any{{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": strings.Repeat("w", 525000)}}}}
+	items := []map[string]any{{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": strings.Repeat("w", provider.DefaultInputBudgetBytes+1000)}}}}
 	return &provider.Response{Items: append(items, calls...), Usage: provider.Usage{Input: 10, Output: 2}}
 }
 
@@ -296,7 +296,7 @@ func TestAReviewStopsOnTheEnvsRefusalWhenItCannotBeResolvedByAReset(t *testing.T
 		t.Error("reset-refused-again: a second custody record was written")
 	}
 
-	in, h = newCeilingReview(t, 600000)
+	in, h = newCeilingReview(t, provider.DefaultInputBudgetBytes+1000)
 	_, err = review.Independent{}.Review(context.Background(), in, h)
 	if err == nil || len(h.refusals) != 1 || err != h.refusals[0] {
 		t.Fatalf("reset-mandatory: error %v, refusals %v", err, h.refusals)

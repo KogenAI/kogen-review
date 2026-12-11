@@ -72,5 +72,5 @@ var (
 	_ = func(t tools.Tools) (string, *sys.Session, []string) { return t.Root, t.Session, t.Enabled }
 )
 
-// tools.InputBudgetBytes is an integer constant (review/parts.go: the review ceiling).
-const _ int = tools.InputBudgetBytes
+// provider.DefaultInputBudgetBytes is an integer constant (review/parts.go: the review ceiling).
+const _ int = provider.DefaultInputBudgetBytes

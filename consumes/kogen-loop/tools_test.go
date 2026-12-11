@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-loop/tools"
 )
@@ -126,7 +127,7 @@ func TestCutBoundsTheTextTheModelReads(t *testing.T) {
 }
 
 func TestInputBudgetBytesIsTheRequestCeiling(t *testing.T) {
-	eq(t, "tools.InputBudgetBytes", tools.InputBudgetBytes, 524288)
+	eq(t, "provider.DefaultInputBudgetBytes", provider.DefaultInputBudgetBytes, 1638400)
 }
 
 func TestOutputValueIsTheTextOrTheParts(t *testing.T) {

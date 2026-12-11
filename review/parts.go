@@ -12,11 +12,11 @@ import (
 
 	"github.com/KogenAI/kogen-executor/core"
 	"github.com/KogenAI/kogen-executor/executor"
-	"github.com/KogenAI/kogen-loop/tools"
+	"github.com/KogenAI/kogen-loop/provider"
 )
 
 // An external reviewer's first prompt is measured, source included, against the inclusive input
-// ceiling the native reviewer already uses (tools.InputBudgetBytes). A prompt that fits is one
+// ceiling the native reviewer already uses (provider.DefaultInputBudgetBytes). A prompt that fits is one
 // review in one session. A larger one is cut into ordered parts of the exact review source, each
 // reviewed in its own fresh session whose complete prompt fits; mandatory material that leaves
 // no room for source stops before anything is sent.
@@ -42,7 +42,7 @@ const reviewTaskTail = "Repair concrete defects within the approved Intent with 
 	"Finish with the structured verdict: verdict approve or changes, findings {path, line, severity blocking|note, message} and requirements {requirement, evidence test|acceptance|probe|none, ref, met}. A changes verdict needs a blocking finding; an approve verdict has none. Kogen verifies any contents you changed and tells you the actual results."
 
 // reviewCeiling is the inclusive ceiling of one external review prompt.
-const reviewCeiling = tools.InputBudgetBytes
+const reviewCeiling = provider.DefaultInputBudgetBytes
 
 // reviewCut is the byte range [From, To) of the review source one part carries.
 type reviewCut struct{ From, To int }
